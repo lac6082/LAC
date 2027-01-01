@@ -2,6 +2,80 @@
 
 LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行本地大模型和语音识别模型，也支持接入第三方 OpenAI 兼容 API。程序采用桌面 WebView 界面，聊天记录、设置和知识库索引默认保存在本机。
 
+## 下载安装
+
+### 1. 下载文件
+
+进入 **[Releases](https://github.com/lac6082/LAC/releases/tag/v2.5.0)** 下载下面 3 个文件：
+
+| 文件 | 说明 |
+| --- | --- |
+| [LAC-Setup-2.5.0.exe](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Setup-2.5.0.exe) | LAC 主程序安装包，默认安装到 `D:\LACShare` |
+| [语音模型_Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/语音模型_Qwen3-ASR-0.6b.zip) | 语音输入模型（约 924 MB），**必须安装** |
+| [向量模型_Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/向量模型_Qwen3-Embedding-0.6b.zip) | 知识库与历史记忆向量模型（约 582 MB），**必须安装** |
+
+> GitHub Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
+
+### 2. 安装 Ollama
+
+先安装 [Ollama 官方 Windows 版](https://ollama.com/download/windows)。装好后右下角任务栏会出现 Ollama 图标。打开 LAC 时如果 Ollama 没有运行，LAC 会自动尝试启动它。
+
+### 3. 安装 LAC 主程序
+
+双击 `LAC-Setup-2.5.0.exe`，按提示安装。安装程序默认把 LAC 安装到 `D:\LACShare`，并创建桌面快捷方式「LAC 分享版」。
+
+### 4. 安装语音模型（Qwen3-ASR 0.6B）
+
+1. 右键右下角任务栏的 Ollama 图标，选择退出 Ollama。
+2. 解压 `语音模型_Qwen3-ASR-0.6b.zip`。
+3. 双击解压后文件夹里的 **`安装语音模型.bat`**。
+4. 看到「安装完成！」后按任意键关闭窗口。
+5. 重新打开 Ollama。
+
+### 5. 安装向量模型（Qwen3-Embedding 0.6B）
+
+1. 再次退出 Ollama。
+2. 解压 `向量模型_Qwen3-Embedding-0.6b.zip`。
+3. 双击解压后文件夹里的 **`安装向量模型.bat`**。
+4. 看到「安装完成！」后按任意键关闭窗口。
+5. 重新打开 Ollama。
+
+### 6. 打开 LAC 开始使用
+
+1. 双击桌面上的「LAC 分享版」。
+2. 点击左下角「设置」。
+3. 在「默认模型」里选择你要使用的对话模型；如果还没有对话模型，可以在设置里导入 GGUF 文件（例如 `Qwen3.5-4B-Q4_K_M.gguf`），或先在 Ollama 中拉取模型。
+4. 在「语音输入」中确认语音模型显示为 **Qwen3-ASR 0.6B**。该选项在 GitHub 分享版中固定，不需要也无法切换到其他语音模型。
+5. 向量模型 `qwen3-embedding:0.6b` 会自动使用，不需要手动导入。
+6. 点击「保存」，回到主界面即可开始聊天、语音输入和使用知识库。
+
+### 模型安装脚本做了什么？
+
+- 语音模型脚本会把 `frozenlab/qwen3-asr:0.6b` 的模型文件复制到 Ollama 模型目录（默认 `%USERPROFILE%\.ollama\models`，如果设置了 `OLLAMA_MODELS` 环境变量则使用该目录）。
+- 向量模型脚本会把 `qwen3-embedding:0.6b` 复制到同一目录。
+- 两个脚本都不会修改 LAC 程序本身；安装完重启 Ollama 即可。
+
+### 常见问题
+
+- **bat 提示复制失败**：先完全退出 Ollama（包括右下角托盘图标），再重新运行 bat。
+- **LAC 设置里看不到模型**：重启 Ollama，再关闭并重新打开 LAC。
+- **知识库或历史记忆无法检索**：确认已经运行过 `安装向量模型.bat` 并重启 Ollama。
+- **语音输入不可用**：确认已经运行过 `安装语音模型.bat`，且设置中显示 Qwen3-ASR 0.6B 已就绪。
+- **想在线拉取模型**：也可以运行 `ollama pull frozenlab/qwen3-asr:0.6b` 和 `ollama pull qwen3-embedding:0.6b`；GitHub 分享版仍只会使用 0.6B 语音模型。
+
+## 从源码运行
+
+```powershell
+git clone https://github.com/lac6082/LAC.git
+cd LAC
+
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+python app.py
+```
+
 ## 主要功能
 
 - **本地对话**：自动连接本机 Ollama；启动 LAC 时若 Ollama 未运行会自动尝试启动。
@@ -25,45 +99,6 @@ LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行
 - 建议有独立 NVIDIA 显卡；显存不足时可使用更小的量化模型
 - 源码运行需要 Python 3.11 或更高版本（推荐 3.12）
 
-## 快速使用
-
-### 方式一：下载安装包
-
-从本仓库的 **Releases** 下载 `LAC-Setup-*.exe`，按提示安装即可。安装程序默认安装到 `D:\LACShare`，也会创建桌面快捷方式。
-
-### 方式二：从源码运行
-
-```powershell
-git clone https://github.com/<你的用户名>/LAC.git
-cd LAC
-
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-
-python app.py
-```
-
-首次使用前请安装并启动 Ollama，然后拉取需要的模型。
-
-## 模型准备
-
-LAC 的知识库、语音输入和历史记忆依赖以下模型（名称可按实际 Ollama 模型列表选择）：
-
-```powershell
-ollama pull qwen3.5:4b
-ollama pull qwen3-embedding:0.6b
-ollama pull frozenlab/qwen3-asr:0.6b
-```
-
-模型文件较大，不建议放进 Git 仓库。可以从以下渠道获取：
-
-- Ollama 官方模型库：<https://ollama.com/library>
-- Qwen 模型：Hugging Face / ModelScope 上的 Qwen 官方仓库
-- 语音模型：Ollama 模型库中的 `frozenlab/qwen3-asr`
-
-在 LAC 的“设置”中填写 Ollama 地址（默认 `http://127.0.0.1:11434`），然后导入 GGUF 或选择已拉取的模型。
-
 ## 打包 Windows 可执行文件
 
 在已激活的虚拟环境中安装 PyInstaller 后执行：
@@ -77,8 +112,8 @@ pyinstaller LAC.spec
 
 ## 数据与隐私
 
-- 聊天记录、设置、API 密钥和知识库数据保存在程序目录下的 `LAC_data`（本地安装版）或程序旁边的数据目录中。
-- 本仓库不包含任何用户 API Key、聊天记录或本地模型文件。
+- 聊天记录、设置、API 密钥和知识库数据保存在程序目录下的 `LAC_data` 中。
+- 本仓库不包含任何用户 API Key、聊天记录或本地模型文件；模型文件只作为 Release 附件单独提供。
 - 请在提交 Issue 或截图前自行删除聊天内容中的隐私信息。
 - 接入第三方 API 时，请求会发送到你配置的服务商，请阅读对应服务商的隐私政策。
 
