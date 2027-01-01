@@ -1249,7 +1249,7 @@
     if (hasSteps) meta += `<span class="think-meta">${(m.steps || []).length} 步</span>`;
     if (hasKb) meta += `<span class="think-meta">知识库 ${kbHits} 条</span>`;
     if (hasSearch && m.search.results && m.search.results.length) meta += `<span class="think-meta">${m.search.results.length} 条资料</span>`;
-    if (hasThink) meta += `<span class="think-meta">${m.thinking.length} 字</span>`;
+    if (hasThink) meta += `<span class="think-meta">${m.thinking.length} 字符</span>`;
     return { hasSteps, hasKb, hasSearch, hasThink, label, meta };
   }
 
@@ -2308,6 +2308,7 @@
     const apiMode = isApiModel(model);
     const payload = {
       model: model,
+      conversation_id: conv.id,
       messages: contextMsgs,
       temperature: Number(S.settings.temperature),
       system: S.settings.system_prompt || '',
