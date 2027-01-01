@@ -2080,13 +2080,33 @@ class Api:
                 break
         return out
 
-    def _history_search(self, query: str, query_vec=None, top_k: int = HISTORY_TOP_K):
-        """把本机所有历史对话（当前提问消息除外）当成知识库做向量/关键词检索。"""
+    def _history_search(self, query: str, query_vec=None, top_k: int = HISTORY_TOP_K, conv_id: str = ""):
+        """只检索当前对话内（当前提问消息除外）的历史消息作为知识库；不同对话之间互不串用。"""
         convs = list(self._conversations or [])
+        conv_id = str(conv_id or "").strip()
+        if not conv_id:
+            return []
         query_clean = str(query or "").strip()
         flat, active_ids = [], set()
+        # 计算仍然存在的消息 ID，避免只检索单个对话时把其他对话的向量缓存误清理掉
+        alive_ids = set()
         for conv in convs:
             if not isinstance(conv, dict):
+                continue
+            for msg in (conv.get("messages") or []):
+                if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+                    continue
+                c = str(msg.get("content") or "").strip()
+                if not c:
+                    continue
+                mid = str(msg.get("id") or "")
+                if not mid:
+                    mid = hashlib.sha1((str(conv.get("id") or "") + str(msg.get("role")) + c[:80]).encode("utf-8")).hexdigest()[:20]
+                alive_ids.add(mid)
+        for conv in convs:
+            if not isinstance(conv, dict):
+                continue
+            if str(conv.get("id") or "") != conv_id:
                 continue
             title = str(conv.get("title") or "新对话")
             msgs = conv.get("messages") or []
@@ -2126,7 +2146,7 @@ class Api:
                 for p in rec["parts"]:
                     flat.append((mid, title, role, p))
         for k in list(self._history_cache.keys()):
-            if k not in active_ids:
+            if k not in alive_ids:
                 self._history_cache.pop(k, None)
         if not flat:
             return []
@@ -4385,6 +4405,7 @@ class Api:
         if system:
             messages.append({"role": "system", "content": system})
         raw_msgs = payload.get("messages") or []
+        conv_id = str(payload.get("conversation_id") or payload.get("conv_id") or "").strip()
         mode = str(payload.get("memory_mode") or self._settings.get("memory_mode") or "hybrid")
         if mode not in MEMORY_MODES:
             mode = "hybrid"
@@ -4446,7 +4467,7 @@ class Api:
             if history_needed:
                 js_call(win, "__chatEvent", {"type": "kb_status", "status": "正在检索历史对话知识库…"})
                 try:
-                    hits = self._history_search(raw_user, query_vec, top_k=HISTORY_TOP_K)
+                    hits = self._history_search(raw_user, query_vec, top_k=HISTORY_TOP_K, conv_id=conv_id)
                     layer = {"key": "history", "label": "历史对话知识库", "hits": hits,
                              "count": len(hits), "status": "found" if hits else "empty"}
                 except Exception as e:
@@ -4703,51 +4724,70 @@ class Api:
         t_first = None
         stats = {}
         first_line = False
+        retried_no_think = False
         try:
-            with self._chat_post(self._url("/api/chat"), json=body, timeout=(8, 600)) as r:
-                if r.status_code != 200:
-                    self._load_track_done(model, False)
-                    try:
-                        detail = r.json().get("error", r.text[:300])
-                    except Exception:
-                        detail = r.text[:300]
-                    js_call(win, "__chatEvent", {"type": "error", "error": f"Ollama 返回 {r.status_code}: {detail}"})
-                    return
-                for line in r.iter_lines(decode_unicode=False):
-                    if not first_line:
-                        first_line = True
-                        self._load_track_done(model, True)
-                    if self._chat_stop.is_set():
-                        break
-                    if not line:
-                        continue
-                    try:
-                        j = json.loads(line.decode("utf-8", "ignore"))
-                    except Exception:
-                        continue
-                    if "error" in j:
-                        js_call(win, "__chatEvent", {"type": "error", "error": str(j["error"])})
+            while True:
+                first_line = False
+                got_content = False
+                done_reason = ""
+                with self._chat_post(self._url("/api/chat"), json=body, timeout=(8, 600)) as r:
+                    if r.status_code != 200:
+                        self._load_track_done(model, False)
+                        try:
+                            detail = r.json().get("error", r.text[:300])
+                        except Exception:
+                            detail = r.text[:300]
+                        js_call(win, "__chatEvent", {"type": "error", "error": f"Ollama 返回 {r.status_code}: {detail}"})
                         return
-                    msg = j.get("message") or {}
-                    thinking = msg.get("thinking") or ""
-                    content = msg.get("content") or ""
-                    if thinking:
-                        if t_first is None:
-                            t_first = time.time()
-                        js_call(win, "__chatEvent", {"type": "thinking", "content": thinking})
-                    if content:
-                        if t_first is None:
-                            t_first = time.time()
-                        js_call(win, "__chatEvent", {"type": "delta", "content": content})
-                    if j.get("done"):
-                        stats = {
-                            "eval_count": j.get("eval_count"),
-                            "eval_duration": j.get("eval_duration"),
-                            "prompt_eval_count": j.get("prompt_eval_count"),
-                            "total_duration": j.get("total_duration"),
-                        }
-                        break
-            stopped = self._chat_stop.is_set()
+                    for line in r.iter_lines(decode_unicode=False):
+                        if not first_line:
+                            first_line = True
+                            self._load_track_done(model, True)
+                        if self._chat_stop.is_set():
+                            break
+                        if not line:
+                            continue
+                        try:
+                            j = json.loads(line.decode("utf-8", "ignore"))
+                        except Exception:
+                            continue
+                        if "error" in j:
+                            js_call(win, "__chatEvent", {"type": "error", "error": str(j["error"])})
+                            return
+                        msg = j.get("message") or {}
+                        thinking = msg.get("thinking") or ""
+                        content = msg.get("content") or ""
+                        if thinking:
+                            if t_first is None:
+                                t_first = time.time()
+                            js_call(win, "__chatEvent", {"type": "thinking", "content": thinking})
+                        if content:
+                            got_content = True
+                            if t_first is None:
+                                t_first = time.time()
+                            js_call(win, "__chatEvent", {"type": "delta", "content": content})
+                        if j.get("done"):
+                            done_reason = str(j.get("done_reason") or "")
+                            stats = {
+                                "eval_count": j.get("eval_count"),
+                                "eval_duration": j.get("eval_duration"),
+                                "prompt_eval_count": j.get("prompt_eval_count"),
+                                "total_duration": j.get("total_duration"),
+                            }
+                            break
+                stopped = self._chat_stop.is_set()
+                # 思考模型有时把整个输出预算都花在思考上（上下文占满，content 为空）→ 自动关闭思考重试一次，保证给出正文
+                if (not stopped and not got_content and body.get("think") is True
+                        and not retried_no_think):
+                    retried_no_think = True
+                    logger.warning(
+                        "model returned no content (done_reason=%s eval_count=%s); retrying with think=false",
+                        done_reason, stats.get("eval_count"),
+                    )
+                    body["think"] = False
+                    js_call(win, "__chatEvent", {"type": "reset"})
+                    continue
+                break
             js_call(win, "__chatEvent", {"type": "done", "stopped": stopped, "stats": stats})
             # 大对话模型加载时 Ollama 会把语音模型挤出去 → 回答结束后把 0.6B 语音模型自动载回并重新常驻
             threading.Thread(target=self._ensure_asr_resident, daemon=True).start()
