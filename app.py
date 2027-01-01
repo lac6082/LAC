@@ -4646,6 +4646,7 @@ class Api:
             self._chat_worker_api(payload, target["model"], prov)
             return
         media_kinds = self._last_user_media_kinds(payload.get("messages") or [])
+        has_images = "image" in media_kinds
         if media_kinds:
             mcaps = self._model_caps_for(model)
             cap_err = self._media_cap_error(model, media_kinds, mcaps)
