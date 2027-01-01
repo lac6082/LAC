@@ -24,6 +24,8 @@
     show_thinking: true,
     enable_thinking: true, // 深度思考开关（顶部「思考」按钮）
     web_search: true, // 联网搜索开关（顶部「联网」按钮）
+    web_search_api_key: '', // 联网搜索 API Key（LangSearch）；留空 = 使用内置 Bing + 360 联网搜索
+    cpu_only: false, // 纯 CPU 推理开关（顶部知识库右边的「纯 CPU」按钮）
     work_mode: false, // 工作模式开关（顶部「工作」按钮）：Agent 工具调用，读写工作文件夹
     work_dir: '', // 工作文件夹；留空 = 程序所在目录（D:\APP）
     work_allow_cmd: false, // 是否允许运行 PowerShell 命令（设置里开启）
@@ -180,16 +182,17 @@
 
   function fmtMBtoGB(mb) { return (Number(mb || 0) / 1024); }
 
-  function expiresLeftText(iso) {
+  function expiresLeftText(iso, cpuMode) {
     if (!iso) return '';
     const t = Date.parse(iso);
     if (isNaN(t)) return '';
     const diff = (t - Date.now()) / 1000;
     if (diff <= 0) return '';
-    if (diff > 365 * 86400) return '常驻显存（不会自动释放）'; // keep_alive = -1
-    if (diff < 120) return `约 ${Math.round(diff)} 秒后释放显存`;
-    if (diff < 3600) return `约 ${Math.round(diff / 60)} 分钟后释放显存`;
-    return `约 ${(diff / 3600).toFixed(1)} 小时后释放显存`;
+    const store = cpuMode ? '内存' : '显存';
+    if (diff > 365 * 86400) return cpuMode ? '常驻内存（不会自动释放）' : '常驻显存（不会自动释放）'; // keep_alive = -1
+    if (diff < 120) return `约 ${Math.round(diff)} 秒后释放${store}`;
+    if (diff < 3600) return `约 ${Math.round(diff / 60)} 分钟后释放${store}`;
+    return `约 ${(diff / 3600).toFixed(1)} 小时后释放${store}`;
   }
 
   function setMonitorVisible(v, silent) {
@@ -241,14 +244,15 @@
     return `预计约 ${(sec / 3600).toFixed(1)} 小时后加载完毕`;
   }
 
-  function renderLoadingModels(s) {
+  function renderLoadingModels(s, cpuMode) {
     const box = $('#monLoading');
     const cnt = $('#monLoadCount');
     if (!box) return;
     const list = (s && s.loading) || [];
     if (cnt) cnt.textContent = list.length + ' 个';
     if (!list.length) {
-      box.innerHTML = `<div class="mm-empty">当前没有正在加载的模型<small>模型载入显存时会显示在这里，并给出预计剩余时间</small></div>`;
+      const where = cpuMode ? '内存' : '显存';
+      box.innerHTML = `<div class="mm-empty">当前没有正在加载的模型<small>模型载入${where}时会显示在这里，并给出预计剩余时间</small></div>`;
       return;
     }
     box.innerHTML = list.map(m => {
@@ -274,8 +278,126 @@
     }).join('');
   }
 
+  function setMonitorModeLabels(cpuMode) {
+    const set = (id, txt) => { const el = $('#' + id); if (el) el.textContent = txt; };
+    set('monLabelUtil', cpuMode ? 'CPU 利用率' : 'GPU 利用率');
+    set('monLabelMem', cpuMode ? '内存占用' : '显存占用');
+    set('monLabelPower', cpuMode ? 'CPU 功耗' : '功耗');
+    set('monLabelTemp', cpuMode ? 'CPU 风扇' : '温度');
+    set('monModelsTitle', cpuMode ? '内存中的模型' : '显存中的大模型');
+    set('monLegendUtil', cpuMode ? 'CPU 利用率' : '利用率');
+    set('monLegendPower', cpuMode ? 'CPU 功耗' : '功耗');
+    const appsSec = $('#monAppsSec');
+    if (appsSec) appsSec.classList.toggle('hidden', cpuMode);
+  }
+
+  function renderCpuMonitor(s) {
+    const live = $('#monLive');
+    const c = s && s.cpu;
+    if (!s || !s.ok || !c) {
+      live.className = 'mon-live bad';
+      ['monUtil', 'monMem', 'monPower', 'monTemp'].forEach(id => { const el = $('#' + id); if (el) el.textContent = '--'; });
+      ['monUtilBar', 'monMemBar', 'monPowerBar', 'monTempBar'].forEach(id => { const el = $('#' + id); if (el) el.style.width = '0%'; });
+      $('#monGpuName').textContent = (s && s.error) ? '读取失败：' + s.error : '无法读取 CPU 状态';
+      $('#monModels').innerHTML = `<div class="mm-empty bad">读取 CPU 状态失败${s && s.error ? '：' + esc(s.error) : ''}</div>`;
+      $('#monModelCount').textContent = '--';
+      return;
+    }
+    live.className = 'mon-live ok';
+    const coreTxt = c.cores ? ` · ${c.cores} 核 ${c.threads} 线程` : (c.threads ? ` · ${c.threads} 线程` : '');
+    $('#monGpuName').textContent = (c.name || 'CPU') + coreTxt + ' · 纯 CPU 推理';
+
+    // CPU 利用率
+    const util = Math.min(100, Math.max(0, c.util == null ? 0 : Number(c.util)));
+    $('#monUtil').innerHTML = Math.round(util) + '<span>%</span>';
+    $('#monUtilBar').style.width = util + '%';
+    $('#monUtilSub').textContent = (c.cores ? `${c.cores} 核 ${c.threads} 线程` : 'CPU') + ' · 模型在内存中运行';
+
+    // 内存占用
+    const memTotal = Number(c.mem_total_mb || 0);
+    const memUsed = Number(c.mem_used_mb || 0);
+    const memPct = c.mem_percent == null ? 0 : Number(c.mem_percent);
+    $('#monMem').innerHTML = (memUsed / 1024).toFixed(1) + '<span>GB</span>';
+    $('#monMemBar').style.width = Math.min(100, Math.max(0, memPct)) + '%';
+    $('#monMemSub').textContent = '共 ' + (memTotal / 1024).toFixed(0) + ' GB · 已用 ' + Math.round(memPct) + '%';
+
+    // CPU 功耗
+    const pw = (c.power == null || isNaN(Number(c.power))) ? null : Number(c.power);
+    const pl = Number(c.power_limit || 125) || 125;
+    if (pw == null) {
+      $('#monPower').innerHTML = '--';
+      $('#monPowerBar').style.width = '0%';
+      $('#monPowerSub').textContent = '需管理员权限读取 CPU 功耗';
+    } else {
+      $('#monPower').innerHTML = pw.toFixed(1) + '<span>W</span>';
+      $('#monPowerBar').style.width = Math.min(100, Math.max(0, pw / pl * 100)) + '%';
+      $('#monPowerSub').textContent = c.power_estimated
+        ? '按占用率估算（非传感器）'
+        : ('参考上限 ' + pl.toFixed(0) + ' W · ' + Math.round(pw / pl * 100) + '%');
+    }
+
+    // CPU 风扇（主显示转速；传感器不可用时显示 --）
+    const temp = (c.temp == null || isNaN(Number(c.temp))) ? null : Number(c.temp);
+    const tempTxt = temp == null ? 'CPU 温度 --' : `CPU 温度 ${Math.round(temp)} °C`;
+    if (c.fan != null && !isNaN(Number(c.fan))) {
+      const fan = Math.max(0, Number(c.fan));
+      $('#monTemp').innerHTML = Math.round(fan) + '<span>RPM</span>';
+      $('#monTempBar').style.width = Math.min(100, fan / 2000 * 100) + '%';
+      $('#monTempSub').textContent = tempTxt + ' · 风扇转速';
+    } else if (c.fan_percent != null && !isNaN(Number(c.fan_percent))) {
+      const fp = Math.max(0, Math.min(100, Number(c.fan_percent)));
+      $('#monTemp').innerHTML = Math.round(fp) + '<span>%</span>';
+      $('#monTempBar').style.width = fp + '%';
+      $('#monTempSub').textContent = tempTxt + ' · 风扇';
+    } else {
+      $('#monTemp').innerHTML = '--';
+      $('#monTempBar').style.width = '0%';
+      $('#monTempSub').textContent = tempTxt + ' · 需管理员权限读取风扇';
+    }
+
+    // 历史趋势（保留最近 60 个采样点）
+    MON.hist.push({ u: util, p: pw == null ? 0 : Math.min(100, pw / pl * 100) });
+    if (MON.hist.length > 60) MON.hist.shift();
+    drawChart();
+
+    // 内存中的模型（来自 Ollama /api/ps；纯 CPU 模式下 size_vram 为 0，模型常驻内存）
+    const models = s.models || [];
+    $('#monModelCount').textContent = models.length + ' 个';
+    if (!models.length) {
+      let hint = '发送消息或语音输入后，Ollama 会把模型载入内存';
+      if (!s.ollama_alive) hint = 'Ollama 未连接';
+      $('#monModels').innerHTML = `<div class="mm-empty">内存中暂无已加载的模型<small>${esc(hint)}</small></div>`;
+    } else {
+      const cur = currentModel();
+      $('#monModels').innerHTML = models.map(m => {
+        const totalBytes = Number(m.size || 0);
+        const vramBytes = Number(m.size_vram || 0);
+        let ramBytes = Math.max(0, totalBytes - vramBytes);
+        if (ramBytes <= 0) ramBytes = totalBytes;
+        const ramGB = ramBytes / 1073741824;
+        const sizeGB = totalBytes / 1073741824;
+        const share = memTotal ? (ramBytes / 1048576 / memTotal * 100) : 0;
+        const isCur = m.name === cur;
+        const isAsr = /asr/i.test(m.name || '');
+        const tags = (isAsr ? '<span class="mm-tag asr">语音模型 · 常驻内存</span>' : '')
+          + (isCur ? '<span class="mm-tag">当前对话模型</span>' : '');
+        const left = expiresLeftText(m.expires_at, true);
+        return `<div class="mm-item${isCur ? ' active' : ''}">
+          <div class="mm-ico">${AI_LOGO}</div>
+          <div class="mm-main">
+            <div class="mm-name">${esc(m.name)}${tags}</div>
+            <div class="mm-meta">内存 ${ramGB.toFixed(1)} GB（占内存 ${share.toFixed(0)}%）· 模型 ${sizeGB.toFixed(1)} GB${left ? ' · ' + left : ''}</div>
+          </div>
+        </div>`;
+      }).join('');
+    }
+  }
+
   function renderMonitor(s) {
-    renderLoadingModels(s);
+    const cpuMode = !!(s && s.cpu_only);
+    renderLoadingModels(s, cpuMode);
+    setMonitorModeLabels(cpuMode);
+    if (cpuMode) { renderCpuMonitor(s); return; }
     const live = $('#monLive');
     const g = s && s.gpu;
     if (!s || !s.ok || !g) {
@@ -341,7 +463,7 @@
         const isAsr = /asr/i.test(m.name || '');
         const tags = (isAsr ? '<span class="mm-tag asr">语音模型 · 常驻显存</span>' : '')
           + (isCur ? '<span class="mm-tag">当前对话模型</span>' : '');
-        const left = expiresLeftText(m.expires_at);
+        const left = expiresLeftText(m.expires_at, false);
         return `<div class="mm-item${isCur ? ' active' : ''}">
           <div class="mm-ico">${AI_LOGO}</div>
           <div class="mm-main">
@@ -1976,9 +2098,27 @@
       `当前模型 ${modelDisplayName(key) || '（未选）'} 不支持联网搜索，无法开启`);
   }
 
-  // 外接 API 模型：顶部「知识库 / 联网 / 性能」按钮和右侧性能面板都隐藏；切回本地模型后恢复
+  function isCpuOnly() {
+    return !!(S.settings && S.settings.cpu_only);
+  }
+
+  // 顶部「纯 CPU」按钮：点击切换纯 CPU / 显卡推理（存进设置；后端切换时会卸载当前已加载模型并按新模式重载）
+  function updateCpuBtn() {
+    const btn = $('#btnCpu');
+    if (!btn) return;
+    const on = !!S.settings.cpu_only;
+    paintChip(btn, true, on, '纯 CPU',
+      '纯 CPU 推理：已开启 —— 模型载入内存并用 CPU 计算，不占用显卡（速度较慢）；点击关闭恢复显卡推理',
+      '纯 CPU 推理：已关闭 —— 使用显卡推理；点击开启后模型改用内存和 CPU 计算，不占用显卡',
+      '');
+  }
+
+  // 外接 API 模型：顶部「知识库 / 纯 CPU / 联网 / 性能」按钮和右侧性能面板都隐藏；切回本地模型后恢复
   function applyApiModeUi() {
     const apiMode = isApiModel(currentModel());
+    const cpuBtn = $('#btnCpu');
+    if (cpuBtn) cpuBtn.classList.toggle('hidden', apiMode);
+    updateCpuBtn();
     const webBtn = $('#btnWeb');
     if (webBtn) webBtn.classList.toggle('hidden', apiMode);
     const monBtn = $('#btnMonitor');
@@ -3147,6 +3287,8 @@
     $('#setSystem').value = S.settings.system_prompt || '';
     $('#setAutoSend').checked = !!S.settings.auto_send;
     $('#setShowThinking').checked = !!S.settings.show_thinking;
+    const wsak = $('#setWebSearchApiKey');
+    if (wsak) wsak.value = S.settings.web_search_api_key || '';
     $('#setTheme').value = S.settings.theme === 'dark' ? 'dark' : 'light';
     const swd = $('#setWorkDir');
     if (swd) {
@@ -3302,6 +3444,7 @@
       mic_device: (mic === null || isNaN(mic)) ? null : mic,
       auto_send: $('#setAutoSend').checked,
       show_thinking: $('#setShowThinking').checked,
+      web_search_api_key: $('#setWebSearchApiKey') ? ($('#setWebSearchApiKey').value || '').trim() : (S.settings.web_search_api_key || ''),
       theme: $('#setTheme').value === 'dark' ? 'dark' : 'light',
       work_dir: $('#setWorkDir') ? ($('#setWorkDir').value || '').trim() : (S.settings.work_dir || ''),
       work_allow_cmd: $('#setWorkCmd') ? $('#setWorkCmd').checked : !!S.settings.work_allow_cmd,
@@ -3334,6 +3477,8 @@
     S.ctxLimits = {};
     S.ctxLimitPending = {};
     updateKbBtn();
+    updateCpuBtn();
+    updateFootAsr();
     applyApiModeUi();
     await clampConversationsToContextLimit(S.settings.chat_model || currentModel(), true);
     // 刷新当前视图（主题/思考显示可能变化）
@@ -3365,7 +3510,7 @@
     } else if (st === 'error') {
       footInfo.textContent = '语音模型加载失败：' + String((S.asrWarm && S.asrWarm.error) || '请检查 U 盘 Ollama');
     } else {
-      footInfo.textContent = '本地模型 · 语音识别 Qwen3-ASR · 全程离线';
+      footInfo.textContent = '本地模型 · 语音识别 Qwen3-ASR · 全程离线' + (isCpuOnly() ? ' · 纯 CPU 推理' : '');
     }
   }
   function scheduleAsrWarmPoll() {
@@ -3674,6 +3819,7 @@
         if (S.convEditingId && !convModal.classList.contains('hidden')) renderConvSettingsLimit();
       });
       updateThinkBtn();
+      updateCpuBtn();
       updateWebBtn();
       updateWorkBtn();
       updateImportBtn();
@@ -3763,6 +3909,36 @@
         persistSettingsQuietly();
         updateWebBtn();
         toast(S.settings.web_search ? '已开启联网搜索：回答前会先查最新网页资料（慢几秒）' : '已关闭联网搜索：只用模型自身知识回答（更快）');
+      });
+    }
+
+    // 纯 CPU 推理开关
+    const btnCpu = $('#btnCpu');
+    if (btnCpu) {
+      btnCpu.addEventListener('click', async () => {
+        if (btnCpu.dataset.busy) return;
+        btnCpu.dataset.busy = '1';
+        const turningOn = !S.settings.cpu_only;
+        const prev = !!S.settings.cpu_only;
+        S.settings.cpu_only = turningOn;
+        updateCpuBtn();
+        let res;
+        try { res = await api().save_settings(Object.assign({}, S.settings)); } catch (e) { res = { ok: false, error: String(e) }; }
+        delete btnCpu.dataset.busy;
+        if (!res || !res.ok) {
+          S.settings.cpu_only = prev;
+          updateCpuBtn();
+          toast('切换失败：' + ((res && res.error) || '未知错误'));
+          return;
+        }
+        S.settings = res.settings || S.settings;
+        updateCpuBtn();
+        updateFootAsr();
+        MON.hist = [];
+        if (MON.visible && !isApiModel(currentModel())) pollMonitor();
+        toast(turningOn
+          ? '已开启纯 CPU 推理：模型将载入内存用 CPU 计算，不占用显卡（速度较慢）；正在切换模型'
+          : '已关闭纯 CPU 推理：恢复显卡推理；正在切换模型', 3600);
       });
     }
 
@@ -4079,6 +4255,8 @@
     if (ggufShareLinks) ggufShareLinks.classList.toggle('hidden', !S.shareEdition);
     if (ggufImportSec) ggufImportSec.classList.remove('hidden');
     ensureGgufPolling();
+    updateCpuBtn();
+    updateFootAsr();
     updateWebBtn();
     updateWorkBtn();
     updateKbBtn();

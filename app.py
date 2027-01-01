@@ -104,6 +104,8 @@ DEFAULT_SETTINGS = {
     "show_thinking": True,
     "enable_thinking": True,   # 深度思考开关（前端「思考」按钮控制，仅对支持思考的模型生效）
     "web_search": True,        # 联网搜索开关（前端「联网」按钮控制）
+    "web_search_api_key": "",   # 联网搜索 API 密钥（LangSearch）；留空则使用内置 Bing + 360 联网搜索
+    "cpu_only": False,         # 纯 CPU 推理开关（前端「纯 CPU」按钮控制；开启后模型放内存、用 CPU 计算）
     "work_mode": False,        # 工作模式开关（Agent 工具调用，前端「工作」按钮控制）
     "work_dir": "",            # 工作文件夹；留空 = 程序所在目录（本机为 D:\APP）
     "work_allow_cmd": False,   # 是否允许工作模式在工作文件夹里运行命令（默认关闭）
@@ -115,6 +117,14 @@ DEFAULT_SETTINGS = {
     "knowledge_bases": [],     # [{id, name, path, status, doc_count, chunk_count, ...}]，由后端维护
     "active_kb_ids": [],       # 当前启用检索的外部知识库 id 列表（顶部「知识库」按钮可勾选）
 }
+
+WEB_SEARCH_API_URL = "https://api.langsearch.com/v1/web-search"   # LangSearch 联网搜索 API（有 Key 时优先使用）
+
+# ---- 纯 CPU 推理 / CPU 性能监测（LibreHardwareMonitor 可选，读取不到时界面显示 --）----
+_CPU_SENSOR_LOCK = threading.Lock()
+_CPU_SENSOR_COMPUTER = None
+_CPU_SENSOR_FAILED_UNTIL = 0.0
+_CPU_SENSOR_CACHE = (0.0, {})
 
 # 常见第三方大模型服务商（OpenAI 兼容接口）：地址内置，用户只需选服务商 + 填密钥
 # preset -> (显示名称, 接口地址)
@@ -1577,6 +1587,25 @@ class Api:
         self._settings = s
         save_json(SETTINGS_FILE, self._settings)
 
+    def _apply_cpu_mode(self, cpu_only: bool):
+        """切换纯 CPU / 显卡推理：卸载当前已加载的 Ollama 模型（下次请求按新模式重新加载到内存或显存），
+        并让常驻语音模型按新模式重新预热。"""
+        time.sleep(0.25)
+        try:
+            ps = requests.get(self._url("/api/ps"), timeout=5).json().get("models") or []
+            for m in ps:
+                n = m.get("name") or m.get("model") or ""
+                if n:
+                    self._unload_model(n)
+            if ps:
+                time.sleep(0.4)
+        except Exception as e:
+            logger.info("apply cpu mode unload skipped: %s", e)
+        try:
+            self._asr_warm_worker(None)
+        except Exception:
+            pass
+
     def _chat_post(self, url, **kw):
         """用对话专用会话发流式请求，并记下响应对象，便于「停止生成」时直接断开连接。"""
         kw["stream"] = True
@@ -1765,10 +1794,13 @@ class Api:
         batch_size = 8
         for i in range(0, len(texts), batch_size):
             batch = [str(t or "")[:1800] for t in texts[i:i + batch_size]]
+            embed_opts = {"num_ctx": EMBED_NUM_CTX}
+            if self._settings.get("cpu_only"):
+                embed_opts["num_gpu"] = 0
             body = {
                 "model": model,
                 "input": batch,
-                "options": {"num_ctx": EMBED_NUM_CTX},
+                "options": embed_opts,
                 "keep_alive": EMBED_KEEP_ALIVE,
             }
             try:
@@ -2596,12 +2628,16 @@ class Api:
                 merged["active_kb_ids"] = [x for x in active if x in kb_ids]
             if merged.get("memory_mode") not in MEMORY_MODES:
                 merged["memory_mode"] = "hybrid"
+            cpu_changed = bool(merged.get("cpu_only")) != bool(self._settings.get("cpu_only"))
             self._persist_settings(merged)
             # 地址 / 密钥可能变了 → 清空 API 模型缓存，下次刷新重新拉取
             with self._api_cache_lock:
                 self._api_cache.clear()
+            if cpu_changed:
+                # 切换纯 CPU / 显卡推理：先卸载当前已加载的模型，再让语音模型按新模式重新常驻
+                threading.Thread(target=self._apply_cpu_mode, args=(bool(merged.get("cpu_only")),), daemon=True).start()
             new_eff = self.resolve_asr_model()
-            if new_eff != old_eff:
+            if new_eff != old_eff and not cpu_changed:
                 # 对话模型换了体量档位（或手动改了语音模型）→ 后台换用匹配的语音模型并重新固定到显存
                 threading.Thread(target=self._asr_warm_worker, args=(None,), daemon=True).start()
             return {"ok": True, "settings": self._settings}
@@ -3637,15 +3673,101 @@ class Api:
             if t:
                 r0["text"] = t
 
+    def _search_langsearch(self, query: str, count: int = 6) -> list:
+        """用 LangSearch Web Search API 检索（需要设置里填写 web_search_api_key）。
+        返回带正文 text 的结果；失败时抛异常，由 _do_web_search 回退到内置 Bing + 360 抓取。"""
+        key = str(self._settings.get("web_search_api_key") or "").strip()
+        if not key:
+            return []
+        body = {
+            "query": query,
+            "count": max(1, min(int(count or 6), 10)),
+            "freshness": "noLimit",
+            "contents": {"text": {"maxCharacters": 1200}},
+        }
+        r = self._session.post(
+            WEB_SEARCH_API_URL,
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            json=body, timeout=(6, 25),
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"LangSearch HTTP {r.status_code}: {(r.text or '')[:160]}")
+        j = r.json() or {}
+        code = str(j.get("code", ""))
+        if code not in ("200", "0", ""):
+            raise RuntimeError(f"LangSearch error {code}: {str(j.get('msg') or j.get('message') or '')[:160]}")
+        items = (((j.get("data") or {}).get("webPages") or {}).get("value") or [])
+        results, seen = [], set()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            url = str(it.get("url") or "").strip()
+            title = str(it.get("name") or "").strip()
+            if not title or not url.startswith("http"):
+                continue
+            text = str(it.get("text") or it.get("summary") or it.get("snippet") or "").strip()
+            snippet = str(it.get("snippet") or it.get("summary") or text).strip()
+            snippet = re.sub(r"\s+", " ", snippet)[:400]
+            k = normalize_result_url(url)
+            if k in seen:
+                continue
+            seen.add(k)
+            results.append({"title": title, "url": url, "snippet": snippet, "text": text[:1600],
+                            "_fetched": True, "source": "langsearch"})
+            if len(results) >= count:
+                break
+        return results
+
+    def _search_langsearch_merged(self, queries: list, count: int = 6) -> list:
+        """并发查询多条搜索词并去重合并 LangSearch 结果。"""
+        with ThreadPoolExecutor(max_workers=min(2, len(queries))) as ex:
+            per_query = list(ex.map(lambda q: self._search_langsearch(q, count), queries))
+        merged, seen, seen_titles = [], set(), set()
+        for q, rs in zip(queries, per_query):
+            for r in rs:
+                k = normalize_result_url(r["url"])
+                tk = re.sub(r"[\s\W_]+", "", (r.get("title") or "").lower())[:30]
+                if k in seen or (tk and tk in seen_titles):
+                    continue
+                seen.add(k)
+                if tk:
+                    seen_titles.add(tk)
+                r["query"] = q
+                merged.append(r)
+        return merged
+
     def _do_web_search(self, queries, max_results: int = 5) -> list:
         """按 1~2 条搜索词检索，去重合并后做相关性打分筛选。
-        第一轮最高分不够（没搜到相关的）时，把虚词/口语词去掉用精简关键词重试一次；
-        仍然没有相关结果就返回空列表 []，由调用方提示“没搜到相关资料”并且不注入任何资料。"""
+        设置里填了联网搜索 API Key（LangSearch）时优先走 API，失败或无结果自动回退内置 Bing + 360 抓取；
+        没有相关结果就返回空列表 []，由调用方提示“没搜到相关资料”并且不注入任何资料。"""
         if isinstance(queries, str):
             queries = [queries]
         queries = [str(q).strip() for q in (queries or []) if str(q or "").strip()]
         if not queries:
             raise RuntimeError("没有可用的搜索关键词")
+        api_key = str(self._settings.get("web_search_api_key") or "").strip()
+        if api_key:
+            try:
+                api_raw = self._search_langsearch_merged(queries, 6)
+                if api_raw:
+                    all_queries = list(queries)
+                    ranked_api = rank_search_results(all_queries, api_raw)
+                    top_api = ranked_api[0].get("score") or 0.0
+                    if top_api >= SEARCH_MIN_RELEVANT:
+                        cutoff_api = max(SEARCH_MIN_RELEVANT, top_api * 0.45)
+                        good_api = [r for r in ranked_api if (r.get("score") or 0) >= cutoff_api]
+                    else:
+                        # 搜索 API 已经按相关度排序，关键词重合分偏低时也保留前 3 条
+                        good_api = ranked_api[:3]
+                    api_results = (good_api or ranked_api[:1])[:max_results]
+                    if api_results:
+                        logger.info("web search api: q=%r top=%.1f kept=%d", all_queries, top_api, len(api_results))
+                        return api_results
+                    logger.info("web search api returned no usable results, falling back to built-in")
+                else:
+                    logger.info("web search api returned 0 results, falling back to built-in")
+            except Exception as e:
+                logger.warning("web search api failed, falling back to built-in: %s", e)
         merged = self._search_and_merge(queries)
         if not merged:
             raise RuntimeError("搜索引擎没有返回结果")
@@ -4686,6 +4808,8 @@ class Api:
             "options": {"temperature": float(payload.get("temperature", 0.7))},
             "keep_alive": "15m",
         }
+        if self._settings.get("cpu_only"):
+            body["options"]["num_gpu"] = 0
         # 上下文长度：按对话窗口设置 / 模型与显存算出的上限分配 num_ctx
         req_win = 0
         try:
@@ -4984,12 +5108,15 @@ class Api:
                 self._asr_warm_state["model"] = asr_model
             # 构造 0.4 秒静音 WAV，触发模型加载
             silence = np.zeros(int(16000 * 0.4), dtype=np.int16)
+            asr_opts = {"temperature": 0}
+            if self._settings.get("cpu_only"):
+                asr_opts["num_gpu"] = 0
             body = {
                 "model": asr_model,
                 "stream": False,
                 "keep_alive": ASR_KEEP_ALIVE,
                 "messages": [{"role": "user", "content": "", "images": [to_wav_base64(silence)]}],
-                "options": {"temperature": 0},
+                "options": asr_opts,
             }
             t0 = time.time()
             self._load_track_start(asr_model, "asr")
@@ -5020,12 +5147,15 @@ class Api:
         asr_model = self.resolve_asr_model()
         b64 = to_wav_base64(samples_i16)
         t0 = time.time()
+        asr_opts = {"temperature": 0}
+        if self._settings.get("cpu_only"):
+            asr_opts["num_gpu"] = 0
         body = {
             "model": asr_model,
             "stream": False,
             "keep_alive": ASR_KEEP_ALIVE,
             "messages": [{"role": "user", "content": "", "images": [b64]}],
-            "options": {"temperature": 0},
+            "options": asr_opts,
         }
         self._load_track_start(asr_model, "asr")
         loaded_ok = False
@@ -5753,10 +5883,206 @@ class Api:
             ctx["note"] += " 未安装向量模型，当前改用关键词检索（未预留向量显存）。"
         return ctx
 
+    @staticmethod
+    def _cpu_display_name() -> str:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                val, _ = winreg.QueryValueEx(k, "ProcessorNameString")
+                name = re.sub(r"\s+", " ", str(val or "")).strip()
+                if name:
+                    return name
+        except Exception:
+            pass
+        try:
+            import platform
+            return platform.processor() or "CPU"
+        except Exception:
+            return "CPU"
+
+    @staticmethod
+    def _get_lhm_computer():
+        global _CPU_SENSOR_COMPUTER, _CPU_SENSOR_FAILED_UNTIL
+        if _CPU_SENSOR_COMPUTER is not None:
+            return _CPU_SENSOR_COMPUTER
+        if time.time() < _CPU_SENSOR_FAILED_UNTIL:
+            return None
+        with _CPU_SENSOR_LOCK:
+            if _CPU_SENSOR_COMPUTER is not None:
+                return _CPU_SENSOR_COMPUTER
+            if time.time() < _CPU_SENSOR_FAILED_UNTIL:
+                return None
+            try:
+                base = os.path.join(resource_path("assets"), "lhm")
+                if base not in sys.path:
+                    sys.path.insert(0, base)
+                import clr
+                for dll in ("HidSharp.dll", "LibreHardwareMonitorLib.dll"):
+                    p = os.path.join(base, dll)
+                    if not os.path.isfile(p):
+                        raise FileNotFoundError(p)
+                    clr.AddReference(p)
+                from LibreHardwareMonitor.Hardware import Computer
+                comp = Computer()
+                comp.IsCpuEnabled = True
+                comp.IsMotherboardEnabled = True
+                comp.IsControllerEnabled = False
+                comp.IsMemoryEnabled = False
+                comp.IsStorageEnabled = False
+                comp.IsNetworkEnabled = False
+                comp.IsGpuEnabled = False
+                comp.Open()
+                _CPU_SENSOR_COMPUTER = comp
+                logger.info("CPU sensor LHM opened: %s", base)
+                return comp
+            except Exception as e:
+                _CPU_SENSOR_FAILED_UNTIL = time.time() + 300
+                logger.info("CPU sensor LHM unavailable: %s", e)
+                return None
+
+    @staticmethod
+    def _read_lhm_sensors():
+        global _CPU_SENSOR_CACHE
+        now = time.time()
+        ts, cached = _CPU_SENSOR_CACHE
+        if now - ts < 1.0:
+            return cached
+        comp = Api._get_lhm_computer()
+        if comp is None:
+            return {}
+        out = {"power": None, "temp": None, "fan": None, "fan_percent": None}
+        try:
+            powers, temps, fans, controls = [], [], [], []
+
+            def scan(hw):
+                try:
+                    hw.Update()
+                except Exception:
+                    return
+                try:
+                    sensors = list(hw.Sensors)
+                except Exception:
+                    sensors = []
+                for s in sensors:
+                    try:
+                        st = str(s.SensorType)
+                        nm = str(s.Name or "")
+                        val = s.Value
+                        if val is None:
+                            continue
+                        v = float(val)
+                    except Exception:
+                        continue
+                    if st == "Power":
+                        powers.append((nm, v))
+                    elif st == "Temperature":
+                        temps.append((nm, v))
+                    elif st == "Fan":
+                        fans.append((nm, v))
+                    elif st == "Control":
+                        controls.append((nm, v))
+                try:
+                    subs = list(hw.SubHardware)
+                except Exception:
+                    subs = []
+                for sub in subs:
+                    scan(sub)
+
+            for hw in list(comp.Hardware):
+                scan(hw)
+
+            def pick_num(items, keys, prefer_max=False):
+                vals = [v for nm, v in items if any(k in nm.lower() for k in keys) and v == v]
+                if not vals:
+                    return None
+                return max(vals) if prefer_max else vals[0]
+
+            pv = pick_num(powers, ["package", "cpu package", "cpu power"])
+            if pv is None and powers:
+                pv = powers[0][1]
+            tv = pick_num(temps, ["package", "core average", "tctl"], prefer_max=True)
+            if tv is None:
+                all_t = [v for _, v in temps if v == v and -20 < v < 150]
+                if all_t:
+                    tv = max(all_t)
+            fan = pick_num(fans, ["cpu", "processor"])
+            if fan is None and fans:
+                fan = fans[0][1]
+            fan_pct = pick_num(controls, ["cpu", "fan"], prefer_max=True)
+            out["power"] = round(pv, 1) if pv is not None and pv > 0 else None
+            out["temp"] = round(tv, 1) if tv is not None and -20 < tv < 150 else None
+            out["fan"] = round(fan) if fan is not None and fan > 0 else None
+            out["fan_percent"] = round(fan_pct) if fan_pct is not None and 0 <= fan_pct <= 100 else None
+        except Exception as e:
+            logger.info("CPU sensor read failed: %s", e)
+        _CPU_SENSOR_CACHE = (now, out)
+        return out
+
+    def _cpu_snapshot(self):
+        try:
+            vm = psutil.virtual_memory()
+            util = psutil.cpu_percent(interval=None)
+            sensors = self._read_lhm_sensors() or {}
+            try:
+                ncpu = psutil.cpu_count(logical=False) or 0
+                lcpu = psutil.cpu_count(logical=True) or ncpu
+            except Exception:
+                ncpu, lcpu = 0, 0
+            power = sensors.get("power")
+            power_estimated = False
+            if power is None:
+                # 无法读取硬件功耗传感器时（普通权限运行），按 CPU 占用率做粗略估算，界面上会明确标注“估算值”
+                try:
+                    u = max(0.0, min(100.0, float(util)))
+                    power = round(18.0 + (240.0 - 18.0) * (u / 100.0) ** 1.6, 1)
+                    power_estimated = True
+                except Exception:
+                    power = None
+            return {
+                "name": self._cpu_display_name(),
+                "cores": ncpu,
+                "threads": lcpu,
+                "util": round(float(util), 1),
+                "mem_total_mb": round(vm.total / 1048576.0, 1),
+                "mem_used_mb": round(vm.used / 1048576.0, 1),
+                "mem_percent": round(float(vm.percent), 1),
+                "power": power,
+                "power_estimated": power_estimated,
+                "power_limit": 125.0,
+                "temp": sensors.get("temp"),
+                "fan": sensors.get("fan"),
+                "fan_percent": sensors.get("fan_percent"),
+                "sensor_ok": any(sensors.get(k) is not None for k in ("power", "temp", "fan", "fan_percent")),
+            }
+        except Exception as e:
+            return {"name": "CPU", "cores": 0, "threads": 0, "util": 0, "mem_total_mb": 0, "mem_used_mb": 0,
+                    "mem_percent": 0, "power": None, "power_estimated": False, "power_limit": 125.0,
+                    "temp": None, "fan": None, "fan_percent": None, "sensor_ok": False, "error": str(e)}
+
     def gpu_stats(self):
         """NVIDIA 显卡实时状态（利用率/显存/功耗/温度）+ 当前显存里加载的 Ollama 模型。"""
-        out = {"ok": True, "ts": time.time(), "gpu": None, "gpu_count": 0,
+        out = {"ok": True, "ts": time.time(), "gpu": None, "gpu_count": 0, "cpu": None, "cpu_only": False,
                "models": [], "loading": [], "apps": [], "ollama_alive": False, "error": ""}
+        if self._settings.get("cpu_only"):
+            # 纯 CPU 推理模式：不调用 nvidia-smi，改为读取 CPU / 内存 / 风扇 / 功耗和内存中加载的 Ollama 模型
+            out["cpu_only"] = True
+            out["cpu"] = self._cpu_snapshot()
+            try:
+                r = self._session.get(self._url("/api/ps"), timeout=2)
+                if r.status_code == 200:
+                    out["ollama_alive"] = True
+                    for m in (r.json().get("models") or []):
+                        nm = m.get("name") or m.get("model") or ""
+                        out["models"].append({
+                            "name": nm,
+                            "size": m.get("size") or 0,
+                            "size_vram": m.get("size_vram") or 0,
+                            "expires_at": m.get("expires_at") or "",
+                        })
+            except Exception:
+                pass
+            out["loading"] = self._loading_models_snapshot()
+            return out
         smi = self._find_smi()
         if not smi:
             out["ok"] = False

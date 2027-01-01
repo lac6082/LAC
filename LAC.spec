@@ -5,9 +5,9 @@ from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH)
 
-datas = [(str(ROOT / 'ui'), 'ui')]
+datas = [(str(ROOT / 'ui'), 'ui'), (str(ROOT / 'assets' / 'lhm'), 'assets' / 'lhm')]
 binaries = []
-hiddenimports = ['webview.platforms.edgechromium', 'clr_loader', 'PIL.ImageOps', 'psutil']
+hiddenimports = ['webview.platforms.edgechromium', 'clr_loader', 'clr', 'pythonnet', 'PIL.ImageOps', 'psutil']
 
 for package in ('sounddevice', 'webview', 'pypdf', 'soundfile'):
     tmp_ret = collect_all(package)
