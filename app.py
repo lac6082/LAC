@@ -719,9 +719,11 @@ def estimate_chat_tokens(messages, tools=None) -> int:
 def pick_ollama_num_ctx(messages, tools=None, reserve: int = 1500, window: int = 0, max_tokens: int = 0) -> int:
     need = estimate_chat_tokens(messages, tools) + reserve
     if window and window > 0:
-        # 按对话设置/推荐值分配上下文；最新一轮特别长时至少保证它放得下，但仍不超过显存算出的上限
+        # 按对话设置/推荐值分配上下文；最新一轮特别长时至少保证它放得下。
+        # 显存估算出的 max_tokens 如果连本轮 prompt 都放不下，不能把 num_ctx 硬截到那么小，
+        # 否则 Ollama 会直接返回 400 exceed_context_size（例如带图片的 8B 视觉模型）。
         n = max(int(window), need)
-        if max_tokens and max_tokens > 0:
+        if max_tokens and max_tokens > 0 and int(max_tokens) >= need:
             n = min(n, int(max_tokens))
         return int(n)
     for n in OLLAMA_CTX_TIERS:
