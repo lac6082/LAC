@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAC</title>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="light">
+<div id="app">
+  <!-- ============ 侧边栏 ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+            <path d="M12 3.5 C6.9 3.5 3 6.9 3 11.2 C3 13.6 4.3 15.7 6.4 17.1 L5.6 20.9 L9.8 19.1 C10.5 19.3 11.2 19.4 12 19.4 C17.1 19.4 21 16 21 11.4 C21 6.9 17.1 3.5 12 3.5 Z" fill="#fff"/>
+            <rect x="8.3" y="9.4" width="1.8" height="4.2" rx="0.9" fill="#6a5cff"/>
+            <rect x="11.1" y="7.6" width="1.8" height="7.4" rx="0.9" fill="#6a5cff"/>
+            <rect x="13.9" y="9.4" width="1.8" height="4.2" rx="0.9" fill="#6a5cff"/>
+          </svg>
+        </div>
+        <div class="brand-text"><b>LAC</b><span>本地语音对话</span></div>
+      </div>
+      <button class="icon-btn" id="btnCollapse" title="收起侧边栏">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+      </button>
+    </div>
+
+    <button class="new-chat" id="btnNew">
+      <span class="plus">＋</span><span class="txt">新对话</span><kbd>Ctrl K</kbd>
+    </button>
+
+    <div class="conv-scroll" id="convList"></div>
+
+    <div class="side-foot">
+      <div class="status-line" id="ollamaStatus"><span class="dot"></span><span class="txt">正在连接 Ollama…</span></div>
+      <button class="side-btn" id="btnSettings">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.2a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.2a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.2a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9v.1a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.2a1.7 1.7 0 00-1.4 1z"/></svg>
+        <span>设置</span>
+      </button>
+      <button class="side-btn side-quit hidden" id="btnQuitPortable" title="关闭 LACP 和 U 盘 Ollama 后台服务，完成后即可安全弹出 U 盘">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1011.4 0"/></svg>
+        <span>完全退出</span>
+      </button>
+    </div>
+  </aside>
+  <div class="side-scrim" id="sideScrim"></div>
+
+  <!-- ============ 主区域 ============ -->
+  <main class="main">
+    <header class="chat-head">
+      <button class="icon-btn head-menu" id="btnMenu" title="展开/收起侧边栏">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <div class="head-title" id="chatTitle">新对话</div>
+      <button class="icon-btn head-convset" id="btnConvSettings" title="当前对话设置：名称 / 记忆模式 / 对话提示词 / 上下文窗口">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.2a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.2a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.2a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9v.1a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.2a1.7 1.7 0 00-1.4 1z"/></svg>
+      </button>
+      <div class="head-right">
+        <div class="kb-pill" id="kbWrap">
+          <button class="chip-btn kb-btn" id="btnKb" title="选择用于检索的外部知识库">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v16H6.5A2.5 2.5 0 004 21.5z"/><path d="M4 19a2 2 0 012-2h14"/></svg>
+            <span>知识库 关</span>
+          </button>
+          <div class="kb-menu hidden" id="kbMenu"></div>
+        </div>
+        <button class="chip-btn on" id="btnWeb" title="开启 / 关闭联网搜索">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.9 5.7 3.9 9s-1.3 6.4-3.9 9c-2.6-2.6-3.9-5.7-3.9-9S9.4 5.6 12 3z"/></svg>
+          <span>联网 开</span>
+        </button>
+        <button class="chip-btn on" id="btnMonitor" title="显示 / 隐藏右侧性能监测">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>
+          <span>性能</span>
+        </button>
+        <div class="model-pill" id="modelPill">
+          <span class="live-dot"></span>
+          <select id="modelSelect" aria-label="对话模型"></select>
+          <button type="button" class="model-btn" id="modelBtn" aria-haspopup="listbox" aria-expanded="false" title="切换对话模型">
+            <span id="modelBtnName">未找到对话模型</span>
+            <svg class="model-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="model-menu hidden" id="modelMenu" role="listbox" aria-label="对话模型列表"></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="msg-sel-bar hidden" id="msgSelBar">
+      <span class="ms-tip">选择要删除的对话内容</span>
+      <span class="ms-count" id="msgSelCount">已选 0 条</span>
+      <button class="btn-ghost small" id="btnMsgSelAll" type="button">全选</button>
+      <button class="btn-ghost small" id="btnMsgSelCancel" type="button">取消</button>
+      <button class="btn-danger small" id="btnMsgSelDelete" type="button" disabled>删除所选</button>
+    </div>
+
+    <div class="messages-wrap" id="messagesWrap">
+      <section class="messages" id="messages">
+        <div class="welcome" id="welcome">
+        <div class="welcome-logo">
+          <svg viewBox="0 0 24 24" width="34" height="34" fill="none">
+            <path d="M12 2.5l2.2 5.6 5.8 1.4-4.3 4.1 1.2 5.9L12 16.6 7.1 19.5l1.2-5.9L4 9.5l5.8-1.4L12 2.5z" fill="#fff"/>
+          </svg>
+        </div>
+        <h1>你好，有什么可以帮你？</h1>
+        <p class="welcome-sub">本地大模型驱动，按住 <kbd>空格</kbd> 说话，松开即转成文字</p>
+        <div class="suggest-grid">
+          <button class="suggest" data-prompt="用简单易懂的语言解释一下什么是大语言模型，以及它是怎么工作的。">
+            <span class="s-ico">💡</span>
+            <div><b>解释一个概念</b><small>用简单的话讲清楚大语言模型</small></div>
+          </button>
+          <button class="suggest" data-prompt="帮我写一个 Python 脚本：批量把某个文件夹里的图片按顺序重命名，并写出使用说明。">
+            <span class="s-ico">🧑‍💻</span>
+            <div><b>写一段代码</b><small>批量重命名图片的 Python 脚本</small></div>
+          </button>
+          <button class="suggest" data-prompt="帮我把下面这段话润色得更通顺自然：我昨天跟朋友去了一个新开的饭店，菜还行但是太贵了，服务也有点慢，下次可能不去了。">
+            <span class="s-ico">✍️</span>
+            <div><b>帮我润色文字</b><small>口语改写成通顺的书面表达</small></div>
+          </button>
+          <button class="suggest" data-prompt="推荐几本值得读的科普书，每本用两三句话说明推荐理由。">
+            <span class="s-ico">📚</span>
+            <div><b>推荐几本书</b><small>科普类好书，并说明理由</small></div>
+          </button>
+        </div>
+      </div>
+        <div class="msg-list" id="msgList"></div>
+      </section>
+      <nav class="msg-rail hidden" id="msgRail" aria-label="对话导航">
+        <div class="msg-rail-track" id="msgRailTrack"></div>
+      </nav>
+    </div>
+
+    <div class="composer-outer">
+      <div class="composer" id="composer">
+        <div class="attach-list hidden" id="attachList"></div>
+        <textarea id="input" rows="1" placeholder="输入消息，或按住 空格 说话…" spellcheck="false"></textarea>
+        <div class="composer-tools">
+          <div class="tools-left">
+            <button class="tool-btn icon-only" id="micBtn" title="语音输入：点击开始，再次点击结束（也可长按空格）">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3M8.5 21h7"/></svg>
+            </button>
+            <button class="chip-btn on" id="btnThink" title="开启 / 关闭深度思考">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+              <span>思考 开</span>
+            </button>
+            <button class="tool-btn" id="btnImport" title="导入文件或图片（看图 / 工作模式）">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1l-8.8 8.8a5.4 5.4 0 01-7.6-7.6l9.2-9.2a3.6 3.6 0 015.1 5.1l-9.1 9.1a1.8 1.8 0 01-2.5-2.5l8.3-8.3"/></svg>
+              <span>文件</span>
+            </button>
+            <button class="chip-btn" id="btnWork" title="工作模式：允许模型调用工具读写工作文件夹（默认 D:\APP）">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4 2.5-2.5z"/></svg>
+              <span>工作 关</span>
+            </button>
+            <span class="space-hint" id="spaceHint">长按 <kbd>空格</kbd> 说话</span>
+          </div>
+          <div class="tools-right">
+            <button class="stop-btn hidden" id="btnStop" title="停止生成"><span class="stop-square"></span></button>
+            <button class="send-btn" id="btnSend" title="发送 (Enter)">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="composer-foot"><span id="footInfo">本地模型 · 语音识别 Qwen3-ASR · 全程离线</span></div>
+    </div>
+  </main>
+
+  <!-- ============ 右侧：性能监测（P104 / 显存中的模型） ============ -->
+  <aside class="monitor" id="monitor">
+    <div class="mon-head">
+      <div class="mon-title"><span class="mon-live" id="monLive"></span><b>性能监测</b></div>
+      <button class="icon-btn" id="btnMonitorClose" title="收起性能监测">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </button>
+    </div>
+    <div class="mon-gpu" id="monGpuName">正在读取显卡…</div>
+
+    <div class="mon-grid">
+      <div class="mon-card">
+        <div class="mon-label">GPU 利用率</div>
+        <div class="mon-value" id="monUtil">--</div>
+        <div class="mon-bar"><div class="mon-fill f-util" id="monUtilBar"></div></div>
+        <div class="mon-sub" id="monUtilSub">显存控制器 --</div>
+      </div>
+      <div class="mon-card">
+        <div class="mon-label">显存占用</div>
+        <div class="mon-value" id="monMem">--</div>
+        <div class="mon-bar"><div class="mon-fill f-mem" id="monMemBar"></div></div>
+        <div class="mon-sub" id="monMemSub">共 -- GB</div>
+      </div>
+      <div class="mon-card">
+        <div class="mon-label">功耗</div>
+        <div class="mon-value" id="monPower">--</div>
+        <div class="mon-bar"><div class="mon-fill f-power" id="monPowerBar"></div></div>
+        <div class="mon-sub" id="monPowerSub">上限 -- W</div>
+      </div>
+      <div class="mon-card">
+        <div class="mon-label">温度</div>
+        <div class="mon-value" id="monTemp">--</div>
+        <div class="mon-bar"><div class="mon-fill f-temp" id="monTempBar"></div></div>
+        <div class="mon-sub" id="monTempSub">风扇 --%</div>
+      </div>
+    </div>
+
+    <div class="mon-sec">
+      <div class="mon-sec-head"><span>正在加载的模型</span><span class="mon-badge" id="monLoadCount">0 个</span></div>
+      <div class="mon-models" id="monLoading">
+        <div class="mm-empty">当前没有正在加载的模型</div>
+      </div>
+    </div>
+
+    <div class="mon-sec">
+      <div class="mon-sec-head"><span>显存中的大模型</span><span class="mon-badge" id="monModelCount">0 个</span></div>
+      <div class="mon-models" id="monModels">
+        <div class="mm-empty">正在读取…</div>
+      </div>
+    </div>
+
+    <div class="mon-sec">
+      <div class="mon-sec-head">
+        <span>趋势（近 1 分钟）</span>
+        <span class="mon-legend"><i class="lg lg-util"></i>利用率<i class="lg lg-power"></i>功耗</span>
+      </div>
+      <canvas id="monChart" class="mon-chart"></canvas>
+    </div>
+
+    <div class="mon-sec">
+      <div class="mon-sec-head"><span>其他使用 GPU 的进程</span></div>
+      <div class="mon-apps" id="monApps">--</div>
+    </div>
+  </aside>
+</div>
+
+<!-- ============ 语音浮层 ============ -->
+<div class="voice-panel hidden" id="voicePanel">
+  <div class="vp-inner">
+    <div class="vp-state" id="vpRec">
+      <div class="vp-wave" id="vpWave">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <div class="vp-main">
+        <span class="vp-dot"></span>
+        <span id="vpTitle">正在聆听…</span>
+        <span class="vp-timer" id="vpTimer">00:00</span>
+      </div>
+      <div class="vp-hint">松开 <kbd>空格</kbd> 结束 · <kbd>Esc</kbd> 取消</div>
+    </div>
+    <div class="vp-state hidden" id="vpTrans">
+      <div class="spinner"></div>
+      <div class="vp-trans-text" id="vpTransText">正在用 Qwen3-ASR 转写…</div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 设置弹窗 ============ -->
+<div class="modal hidden" id="settingsModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>设置</h2>
+      <button class="icon-btn" id="btnSettingsClose" title="关闭">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <section class="set-sec">
+        <h3>对话模型</h3>
+        <div class="field-row">
+          <label>Ollama 地址</label>
+          <input id="setOllamaUrl" type="text" placeholder="http://127.0.0.1:11434">
+        </div>
+        <div class="field-row">
+          <label>默认模型</label>
+          <select id="setChatModel"></select>
+        </div>
+        <div class="field-row">
+          <label>温度 <span class="val" id="setTempVal">0.7</span></label>
+          <input id="setTemp" type="range" min="0" max="1.5" step="0.05">
+        </div>
+        <div class="field-row col">
+          <label>系统提示词</label>
+          <textarea id="setSystem" rows="3" placeholder="给模型设定角色或回答风格…"></textarea>
+        </div>
+      </section>
+
+      <section class="set-sec" id="ggufImportSec">
+        <h3>导入 GGUF 模型 <span class="h3-sub">拖入或选择本地 GGUF · 自动导入本机 Ollama</span></h3>
+        <div class="api-note">把单个 .gguf、分片 GGUF（如 xxx-00001-of-00002.gguf）或整个文件夹拖到下面；分片会自动合并为一个模型导入，同名模型自动加后缀，不覆盖原模型。导入完成后可在上方「默认模型」里选择。</div>
+        <div class="gguf-usb-note hidden" id="ggufStorageNote">当前是 U 盘便携版：导入的模型会保存在 U 盘内的 Ollama 模型库目录中，不会写入这台电脑的模型库。</div>
+        <div class="gguf-drop" id="ggufDropZone">
+          <div class="gguf-drop-main">
+            <svg class="gguf-drop-ico" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+            <div>
+              <div class="gguf-drop-title">把 GGUF 模型拖到这里</div>
+              <div class="gguf-drop-sub">也可以点下面的按钮选择文件或文件夹；拖入任意一个分片即可自动找齐同组分片</div>
+            </div>
+          </div>
+          <div class="gguf-drop-actions">
+            <button type="button" class="btn-primary small" id="btnPickGgufFiles">选择 GGUF 文件</button>
+            <button type="button" class="btn-ghost small" id="btnPickGgufFolder">选择文件夹</button>
+          </div>
+        </div>
+        <div class="gguf-status-line">
+          <span class="asr-dot" id="ggufDot"></span>
+          <span class="gguf-status-text" id="ggufStatusText">等待拖入模型文件…</span>
+          <span class="gguf-pct" id="ggufPct"></span>
+        </div>
+        <div class="gguf-progress hidden" id="ggufProgress"><div class="fill" id="ggufBarFill"></div></div>
+        <div class="gguf-result hidden" id="ggufResult">
+          <div class="gguf-result-line">模型已导入：<b id="ggufResultModel"></b></div>
+          <div class="gguf-result-cmd"><code id="ggufResultCmd"></code><button type="button" class="btn-ghost small" id="btnCopyGgufCmd">复制命令</button></div>
+        </div>
+        <div class="gguf-log hidden" id="ggufLog"></div>
+      </section>
+
+      <section class="set-sec" id="kbSec">
+        <h3>知识库 <span class="h3-sub">选择文件夹生成知识库 · 固定顺序检索</span></h3>
+        <div class="api-note">把本机文件夹（TXT / MD / Word / Excel / PPT / PDF 等）生成知识库；知识库索引保存在 LAC 数据目录，不会改动你的原文件夹。每次回答会按固定顺序「历史对话知识库 → 外部知识库 → 联网」把可用层全部检索一遍，不会因为前一层搜到就跳过后面的层。</div>
+        <div class="kb-add-row">
+          <input id="kbNewName" type="text" maxlength="60" placeholder="知识库名称（可选，留空就用文件夹原名）">
+          <button type="button" class="btn-primary small" id="btnPickKbFolder">选择文件夹并生成</button>
+        </div>
+        <div id="kbList" class="kb-list"><div class="kb-empty">还没有知识库。点上面「选择文件夹并生成」添加一个文件夹。</div></div>
+        <div class="conv-win-note" id="kbMemNote">需要向量检索时（混合模式 / 纯历史知识库模式，或启用了外部知识库），会为向量模型 qwen3-embedding:0.6b 预留约 1.0 GB 显存，对话上下文的推荐值和上限会按实时显存自动降低。三种记忆模式请在顶部齿轮「对话设置」里切换；顶部「知识库」按钮可选择本次启用哪些外部知识库。</div>
+      </section>
+
+      <section class="set-sec">
+        <h3>第三方大模型 <span class="h3-sub">直接连服务商 · 只需选服务商 + 填密钥</span></h3>
+        <div class="api-note">本机 Ollama 模型始终直接调用（上面的「Ollama 地址」），不经过任何中转。想额外用云端大模型时，点「＋ 添加」选服务商（DeepSeek、通义千问、Kimi、智谱、硅基流动、豆包、OpenAI 等，接口地址已内置）并填上你在该平台申请的 API 密钥即可；拉到的模型会带来源标签合并在右上角同一个模型下拉菜单里。不需要云端模型就留空。</div>
+        <div class="tp-head">
+          <span>已添加的第三方服务商</span>
+          <button type="button" class="btn-ghost small" id="btnAddTp">＋ 添加</button>
+        </div>
+        <div id="tpList" class="tp-list"></div>
+        <div class="api-actions">
+          <button type="button" class="btn-ghost small" id="btnTestApi">保存并测试连接</button>
+          <span class="api-test-result" id="apiTestResult"></span>
+        </div>
+      </section>
+
+      <section class="set-sec">
+        <h3>语音输入 <span class="h3-sub">Qwen3-ASR · 本地离线</span></h3>
+        <div class="asr-card" id="asrCard">
+          <div class="asr-line">
+            <span class="asr-dot" id="asrDot"></span>
+            <span id="asrStatusText">检查语音模型中…</span>
+          </div>
+          <div class="asr-progress hidden" id="asrProgress">
+            <div class="bar"><div class="fill" id="asrBarFill"></div></div>
+            <span class="pct" id="asrPct">0%</span>
+          </div>
+          <button class="btn-primary small hidden" id="btnDownloadAsr">下载语音模型</button>
+        </div>
+        <div class="field-row">
+          <label>语音识别模型</label>
+          <select id="setAsrModel"></select>
+        </div>
+        <div class="field-row">
+          <label>麦克风</label>
+          <select id="setMic"></select>
+        </div>
+        <label class="switch-row">
+          <span>转写完成后自动发送</span>
+          <input type="checkbox" id="setAutoSend">
+        </label>
+        <label class="switch-row">
+          <span>显示思考过程（推理模型）</span>
+          <input type="checkbox" id="setShowThinking">
+        </label>
+      </section>
+
+      <section class="set-sec">
+        <h3>工作模式（Agent） <span class="h3-sub">工具调用 · 读写工作文件夹</span></h3>
+        <div class="field-row col">
+          <label>工作文件夹</label>
+          <input id="setWorkDir" type="text" placeholder="留空 = 程序所在目录（如 D:\APP）">
+        </div>
+        <label class="switch-row">
+          <span>允许在工作文件夹里运行 PowerShell 命令（默认关闭，风险较高）</span>
+          <input type="checkbox" id="setWorkCmd">
+        </label>
+        <label class="switch-row">
+          <span>写入 / 新建文件夹 / 删除 / 运行命令前先让我确认</span>
+          <input type="checkbox" id="setWorkConfirm">
+        </label>
+        <div class="conv-win-note">工作模式只能访问工作文件夹内的文件（相对路径），程序自己的 LAC_data 数据目录和 LACP.exe 受保护不可修改；覆盖写入前自动备份 .bak-…，删除的文件移到 .agent_trash 回收目录。输入框下方「工作 开/关」按钮控制本次是否启用。</div>
+      </section>
+
+      <section class="set-sec">
+        <h3>外观</h3>
+        <div class="field-row">
+          <label>主题</label>
+          <select id="setTheme">
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>数据目录</label>
+          <div class="data-path" id="setDataDir">--</div>
+        </div>
+      </section>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="btnSettingsCancel">取消</button>
+      <button class="btn-primary" id="btnSettingsSave">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 单个对话设置弹窗 ============ -->
+<div class="modal hidden" id="convModal">
+  <div class="modal-card narrow">
+    <div class="modal-head">
+      <h2>对话设置</h2>
+      <button class="icon-btn" id="btnConvClose" title="关闭">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <section class="set-sec">
+        <div class="field-row col">
+          <label>对话名称</label>
+          <input id="convName" type="text" maxlength="60" placeholder="给这个对话起个名字">
+        </div>
+        <div class="field-row col">
+          <label>对话提示词</label>
+          <textarea id="convPrompt" rows="4" placeholder="例如：请用简短口语化的方式回答。&#10;保存后，这个对话里你发的每一句话前面都会自动加上这段提示词（气泡里不显示，但模型能看到）。"></textarea>
+        </div>
+        <div class="field-row col" id="convMemModeBlock">
+          <label>对话记忆模式</label>
+          <div class="mem-mode-grid" id="convMemModeGrid">
+            <label class="mem-mode-card"><input type="radio" name="kbMemoryMode" value="context">
+              <div><b>纯上下文模式</b><small>只看本次对话显存里的上下文，不检索历史对话库；外部知识库（若启用）和联网照常搜索。</small></div>
+            </label>
+            <label class="mem-mode-card"><input type="radio" name="kbMemoryMode" value="hybrid">
+              <div><b>混合模式（默认）</b><small>本次上下文 + 历史对话知识库一起用；超出上下文窗口的旧内容也能被向量检索找回来。</small></div>
+            </label>
+            <label class="mem-mode-card"><input type="radio" name="kbMemoryMode" value="history">
+              <div><b>纯历史知识库模式</b><small>不发送旧的显存上下文，只带本轮问题；全部靠检索历史对话知识库来回忆。</small></div>
+            </label>
+          </div>
+          <div class="conv-win-note" id="convMemModeNote">默认混合模式。每次回答按固定顺序「历史对话知识库 → 外部知识库 → 联网」全部检索一遍，不会因为前一层命中就跳过后面的层。</div>
+        </div>
+        <div class="field-row col">
+          <label>上下文窗口（token）</label>
+          <div class="conv-limit-info" id="convLimitInfo"></div>
+          <div class="conv-limit-meta" id="convLimitMeta"></div>
+          <input id="convWindow" type="number" min="1" step="1024" placeholder="留空使用当前模型的推荐值">
+          <div class="conv-hint-row" id="convPresetRow"></div>
+          <div class="conv-win-hint" id="convWinStat"></div>
+          <div class="conv-win-note" id="convModeNote">上限会按当前选择的模型、显卡实时显存占用、常驻语音模型和向量模型（混合模式 / 纯历史知识库模式 / 启用外部知识库时预留约 1.0 GB）自动计算；切换模型、知识库或记忆模式后上限和推荐值会跟着变。输入超过上限会自动改成上限，留空则使用默认推荐值。滑动窗口按「一轮问答」（你的提问 + 模型的一次输出）划分，从最新一轮往前累加；纯历史知识库模式只发送本轮最新问题，不发送旧的滑动窗口上下文。</div>
+        </div>
+      </section>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="btnConvCancel">取消</button>
+      <button class="btn-primary" id="btnConvSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

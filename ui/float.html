@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LACP 悬浮窗</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #5b6dff; }
+  body {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .wrap {
+    display: flex; align-items: center; gap: 3px;
+    width: 100%; height: 100%;
+    padding: 0 3px 0 5px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #4c7dff 0%, #7c5cff 58%, #b26cff 100%);
+    color: #fff;
+    cursor: grab; user-select: none; touch-action: none;
+  }
+  .wrap:active { cursor: grabbing; filter: brightness(.96); }
+  .wrap.collapsed { filter: brightness(.94); }
+  .dot {
+    flex: none; width: 4px; height: 4px; border-radius: 50%;
+    background: #5ef29b; box-shadow: 0 0 0 1.5px rgba(94, 242, 155, .25);
+  }
+  .name { font-weight: 700; font-size: 10px; letter-spacing: 0; line-height: 1; white-space: nowrap; }
+  .x {
+    flex: none; margin-left: auto; width: 13px; height: 13px; border-radius: 50%;
+    border: none; background: rgba(255, 255, 255, .18); color: #fff;
+    font-size: 9px; line-height: 12px; text-align: center; cursor: pointer; padding: 0;
+  }
+  .x:hover { background: rgba(255, 255, 255, .34); }
+</style>
+</head>
+<body>
+  <div class="wrap" id="wrap" title="点击打开 LACP 主界面，按住可拖动">
+    <span class="dot"></span>
+    <span class="name" id="name">LACP</span>
+    <button class="x" id="x" title="完全退出 LACP">×</button>
+  </div>
+<script>
+  var wrap = document.getElementById('wrap');
+  var nameEl = document.getElementById('name');
+  var xBtn = document.getElementById('x');
+  var dragging = false, moved = false, sx = 0, sy = 0, suppressClickUntil = 0, lastMove = 0;
+  var clickTimer = null;
+  var appName = 'LACP';
+
+  function apiCall(name, arg) {
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api[name]) {
+        return arg === undefined ? window.pywebview.api[name]() : window.pywebview.api[name](arg);
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function applyState(st) {
+    if (!st) return;
+    if (st.name) {
+      appName = st.name;
+      nameEl.textContent = appName;
+    }
+    wrap.classList.toggle('docked', !!st.docked);
+    wrap.classList.toggle('collapsed', !!st.docked && !st.expanded);
+    if (st.docked) {
+      wrap.title = '单击收回屏幕边缘，双击打开 ' + appName + ' 主界面，按住可拖动';
+    } else {
+      wrap.title = '点击打开 ' + appName + ' 主界面，按住可拖动';
+    }
+  }
+  window.__floatState = function (st) { applyState(st); };
+
+  function loadInfo() {
+    var p = apiCall('float_info');
+    if (p && typeof p.then === 'function') {
+      p.then(applyState).catch(function () {});
+    } else {
+      applyState(p);
+    }
+  }
+  if (document.readyState === 'complete') loadInfo();
+  else window.addEventListener('load', loadInfo);
+
+  wrap.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0 || e.target === xBtn || xBtn.contains(e.target)) return;
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+    dragging = true; moved = false; sx = e.screenX; sy = e.screenY;
+    try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
+    apiCall('float_drag_start');
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    if (!moved && Math.hypot(e.screenX - sx, e.screenY - sy) < 4) return;
+    moved = true;
+    var now = performance.now();
+    if (now - lastMove < 16) return;
+    lastMove = now;
+    apiCall('float_drag_update');
+  });
+  function endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    if (moved) {
+      suppressClickUntil = Date.now() + 350;
+      apiCall('float_drag_update');
+    }
+    apiCall('float_drag_end');
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  wrap.addEventListener('click', function (e) {
+    if (e.target === xBtn || xBtn.contains(e.target)) return;
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault(); e.stopPropagation();
+      return;
+    }
+    if (e.detail > 1) return;
+    if (clickTimer) clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () {
+      clickTimer = null;
+      if (Date.now() < suppressClickUntil) return;
+      apiCall('float_handle_click');
+    }, 240);
+  });
+  wrap.addEventListener('dblclick', function (e) {
+    if (e.target === xBtn || xBtn.contains(e.target)) return;
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+    if (Date.now() < suppressClickUntil) return;
+    apiCall('restore_main');
+  });
+  xBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    apiCall('quit_app');
+  });
+</script>
+</body>
+</html>

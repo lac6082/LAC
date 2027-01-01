@@ -1,0 +1,40 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# PyInstaller / build output
+build/
+dist/
+*.spec.bak
+
+# Local app data: settings, chat history, API keys, imported files
+LAC_data/
+QwenTalk_data/
+LAC_Workspace/
+settings.json
+*.log
+logs/
+
+# Models / installers / archives
+*.gguf
+*.bin
+*.exe
+*.msi
+*.zip
+*.7z
+*.rar
+*.iso
+OllamaSetup.exe
+LAC-Setup-*.exe
+
+# Backups and temporary files
+backup_*/
+*.bak
+*.tmp
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
