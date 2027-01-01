@@ -11,8 +11,8 @@ LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行
 | 文件 | 说明 |
 | --- | --- |
 | [LAC-Setup-2.5.0.exe](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Setup-2.5.0.exe) | LAC 主程序安装包，默认安装到 `D:\LACShare` |
-| [语音模型_Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/语音模型_Qwen3-ASR-0.6b.zip) | 语音输入模型（约 924 MB），**必须安装** |
-| [向量模型_Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/向量模型_Qwen3-Embedding-0.6b.zip) | 知识库与历史记忆向量模型（约 582 MB），**必须安装** |
+| [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
+| [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
 
 > GitHub Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
 
@@ -27,16 +27,16 @@ LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行
 ### 4. 安装语音模型（Qwen3-ASR 0.6B）
 
 1. 右键右下角任务栏的 Ollama 图标，选择退出 Ollama。
-2. 解压 `语音模型_Qwen3-ASR-0.6b.zip`。
-3. 双击解压后文件夹里的 **`安装语音模型.bat`**。
+2. 解压 `LAC-Voice-Qwen3-ASR-0.6b.zip`，打开解压后的 `语音模型_Qwen3-ASR-0.6b` 文件夹。
+3. 双击文件夹里的 **`安装语音模型.bat`**。
 4. 看到「安装完成！」后按任意键关闭窗口。
 5. 重新打开 Ollama。
 
 ### 5. 安装向量模型（Qwen3-Embedding 0.6B）
 
 1. 再次退出 Ollama。
-2. 解压 `向量模型_Qwen3-Embedding-0.6b.zip`。
-3. 双击解压后文件夹里的 **`安装向量模型.bat`**。
+2. 解压 `LAC-Embedding-Qwen3-Embedding-0.6b.zip`，打开解压后的 `向量模型_Qwen3-Embedding-0.6b` 文件夹。
+3. 双击文件夹里的 **`安装向量模型.bat`**。
 4. 看到「安装完成！」后按任意键关闭窗口。
 5. 重新打开 Ollama。
 
