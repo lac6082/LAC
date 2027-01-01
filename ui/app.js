@@ -9,9 +9,7 @@
   const api = () => window.pywebview.api;
 
   const ASR_OPTIONS = [
-    { id: 'auto', label: '自动 · 大模型配 0.6B，小模型配 1.7B（推荐）' },
-    { id: 'frozenlab/qwen3-asr:1.7b', label: 'Qwen3-ASR 1.7B · 精度最高（约 2.7GB 显存）' },
-    { id: 'frozenlab/qwen3-asr:0.6b', label: 'Qwen3-ASR 0.6B · 更快更省显存（约 1GB 显存）' },
+    { id: 'frozenlab/qwen3-asr:0.6b', label: 'Qwen3-ASR 0.6B · 固定模型（约 1GB 显存）' },
   ];
 
   const DEFAULT_SETTINGS = {
@@ -19,7 +17,7 @@
     chat_model: '',
     temperature: 0.7,
     system_prompt: '你是一个乐于助人的中文 AI 助手。回答准确、清晰，必要时使用 Markdown 排版。',
-    asr_model: 'auto',
+    asr_model: 'frozenlab/qwen3-asr:0.6b',
     mic_device: null,
     auto_send: false,
     theme: 'light',
@@ -161,6 +159,7 @@
   // 设置 -> 导入 GGUF 模型
   const ggufImportSec = $('#ggufImportSec');
   const ggufStorageNote = $('#ggufStorageNote');
+  const ggufShareLinks = $('#ggufShareLinks');
   const ggufDropZone = $('#ggufDropZone');
   const btnPickGgufFiles = $('#btnPickGgufFiles');
   const btnPickGgufFolder = $('#btnPickGgufFolder');
@@ -2711,11 +2710,11 @@
    * 设置弹窗
    * ============================================================ */
   function buildAsrSelectOptions() {
-    const cur = S.settings.asr_model || ASR_OPTIONS[0].id;
-    const opts = ASR_OPTIONS.slice();
-    if (cur && !opts.some(o => o.id === cur)) opts.push({ id: cur, label: cur });
-    setAsrModel.innerHTML = opts.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
+    // GitHub 分享版固定只支持 Qwen3-ASR 0.6B，不提供 1.7B / auto 选项
+    const cur = 'frozenlab/qwen3-asr:0.6b';
+    setAsrModel.innerHTML = ASR_OPTIONS.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
     setAsrModel.value = cur;
+    setAsrModel.disabled = true;
   }
 
   function buildMicSelectOptions() {
@@ -3151,7 +3150,7 @@
     const swd = $('#setWorkDir');
     if (swd) {
       swd.value = S.settings.work_dir || '';
-      swd.placeholder = '留空 = 程序所在目录（' + (S.defaultWorkDir || 'D:\\APP') + '）';
+      swd.placeholder = '留空 = 程序所在目录（' + (S.defaultWorkDir || 'LAC_data\\工作文件') + '）';
     }
     if ($('#setWorkCmd')) $('#setWorkCmd').checked = !!S.settings.work_allow_cmd;
     if ($('#setWorkConfirm')) $('#setWorkConfirm').checked = S.settings.work_confirm !== false;
@@ -3167,6 +3166,7 @@
     if (btnTestApi) btnTestApi.disabled = false;
     const dd = $('#setDataDir');
     if (dd) dd.textContent = S.dataDir || '--';
+    if (ggufShareLinks) ggufShareLinks.classList.toggle('hidden', !S.shareEdition);
     settingsModal.classList.remove('hidden');
     refreshAsrInfo();
     ensureGgufPolling();
@@ -3297,7 +3297,7 @@
       chat_model: setChatModel.value || S.settings.chat_model,
       temperature: isNaN(temp) ? 0.7 : temp,
       system_prompt: $('#setSystem').value || '',
-      asr_model: setAsrModel.value || S.settings.asr_model,
+      asr_model: 'frozenlab/qwen3-asr:0.6b',
       mic_device: (mic === null || isNaN(mic)) ? null : mic,
       auto_send: $('#setAutoSend').checked,
       show_thinking: $('#setShowThinking').checked,
@@ -3347,14 +3347,12 @@
 
   /* ASR 状态卡片 */
   function asrPolicy() {
-    return (setAsrModel && setAsrModel.value) || S.settings.asr_model || 'auto';
+    return 'frozenlab/qwen3-asr:0.6b';
   }
 
-  // 实际使用的语音模型：auto 时取后端按对话模型体量匹配的结果（大模型→0.6B，小模型→1.7B）
+  // GitHub 分享版固定使用 Qwen3-ASR 0.6B
   function selectedAsrModel() {
-    const v = asrPolicy();
-    if (v !== 'auto') return v;
-    return (S.asrInfo && S.asrInfo.model) || 'frozenlab/qwen3-asr:1.7b';
+    return 'frozenlab/qwen3-asr:0.6b';
   }
 
   let asrWarmPoll = null;
@@ -3437,11 +3435,6 @@
       }
       asrDot.className = 'asr-dot ok';
       let autoTip = '';
-      if (policy === 'auto') {
-        const chat = (S.asrInfo && S.asrInfo.chat_model) || modelDisplayName(currentModel()) || '';
-        const sz = S.asrInfo && S.asrInfo.chat_size_gb ? ` ${S.asrInfo.chat_size_gb}GB` : '';
-        autoTip = ` · 自动匹配：${chat || '当前模型'}${sz} → ${model.includes('0.6b') ? '0.6B' : '1.7B'}`;
-      }
       asrStatusText.textContent = `已就绪 · ${shownName}（本地离线${info.size ? ' · ' + fmtSize(info.size) : ''}）${autoTip}`;
     } else {
       asrDot.className = 'asr-dot bad';
@@ -4015,6 +4008,14 @@
     // 设置 -> 导入 GGUF 模型
     if (btnPickGgufFiles) btnPickGgufFiles.addEventListener('click', pickGgufFiles);
     if (btnPickGgufFolder) btnPickGgufFolder.addEventListener('click', pickGgufFolder);
+    if (ggufShareLinks) {
+      ggufShareLinks.querySelectorAll('.gguf-source-link').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const url = btn.dataset.url || '';
+          if (url) api().open_link(url);
+        });
+      });
+    }
     const btnCopyGgufCmd = $('#btnCopyGgufCmd');
     if (btnCopyGgufCmd) btnCopyGgufCmd.addEventListener('click', () => {
       const cmdEl = $('#ggufResultCmd');
@@ -4070,9 +4071,11 @@
     S.asrInfo = b.asr_info || null;
     S.asrWarm = b.asr_warm || null;
     S.portable = !!b.portable;
+    S.shareEdition = !!b.share_edition;
     const quitPortableBtn = $('#btnQuitPortable');
     if (quitPortableBtn) quitPortableBtn.classList.toggle('hidden', !S.portable);
     if (ggufStorageNote) ggufStorageNote.classList.toggle('hidden', !S.portable);
+    if (ggufShareLinks) ggufShareLinks.classList.toggle('hidden', !S.shareEdition);
     if (ggufImportSec) ggufImportSec.classList.remove('hidden');
     ensureGgufPolling();
     updateWebBtn();

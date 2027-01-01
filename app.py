@@ -60,14 +60,18 @@ except Exception:  # 缺少音频解码组件时仍可用按钮导入文档/图�
 APP_NAME = "LAC"            # 数据目录前缀（LAC_data，便携工作区路径不变）
 APP_DISPLAY_NAME = "LAC"    # 普通本机版显示名；便携盘版（portable.flag / LAC_WORKSPACE）显示 LACP
 APP_VERSION = "2.5.0"
+SHARE_EDITION = True        # 分享版：自动检测并连接本机 Ollama，运行数据保存在程序目录，显示 GGUF 下载来源
+SHARE_WORK_SUBDIR = "工作文件"
+SHARE_OLLAMA_CANDIDATES = ("http://127.0.0.1:11434", "http://localhost:11434")
 FLOAT_W, FLOAT_H = 68, 28  # 桌面悬浮窗尺寸（迷你胶囊：只留 LACP/LAC 四个字母多一点点的空间）
 FLOAT_SLIVER = 5            # 贴边收起后露在屏幕边缘的宽度
 FLOAT_EDGE_SNAP = 20        # 拖动结束距离屏幕边缘小于该值时自动贴边收起
-ASR_MODELS = ["frozenlab/qwen3-asr:1.7b", "frozenlab/qwen3-asr:0.6b"]
-ASR_DEFAULT = ASR_MODELS[0]
 ASR_AUTO = "auto"                                    # 自动：按对话模型显存体量选语音模型
 ASR_BIG = "frozenlab/qwen3-asr:1.7b"                 # 小对话模型搭配（约 2.7 GB 显存）
 ASR_SMALL = "frozenlab/qwen3-asr:0.6b"               # 大对话模型搭配（约 1.0 GB 显存）
+# GitHub 分享版固定只支持 Qwen3-ASR 0.6B 语音模型，不提供 1.7B / 自动切换
+ASR_MODELS = [ASR_SMALL] if SHARE_EDITION else [ASR_BIG, ASR_SMALL]
+ASR_DEFAULT = ASR_MODELS[0]
 AUTO_ASR_BIG_CHAT_BYTES = 4 * 1024 ** 3              # 对话模型 ≥ 4 GB 视为“大模型” → 用 0.6B 语音模型
 ASR_KEEP_ALIVE = -1  # 语音模型常驻显存，不自动过期（显存不够被 Ollama 挤出属硬件容量限制）
 MAX_RECORD_SECONDS = 55
@@ -93,7 +97,7 @@ DEFAULT_SETTINGS = {
     "chat_model": "",
     "temperature": 0.7,
     "system_prompt": "你是一个乐于助人的中文 AI 助手。回答准确、清晰，必要时使用 Markdown 排版。",
-    "asr_model": ASR_AUTO,
+    "asr_model": ASR_SMALL if SHARE_EDITION else ASR_AUTO,
     "mic_device": None,
     "auto_send": False,
     "theme": "light",
@@ -289,6 +293,21 @@ def data_dir() -> Path:
         d = PORTABLE_WORKSPACE / f"{APP_NAME}_data"
         d.mkdir(parents=True, exist_ok=True)
         return d
+    if SHARE_EDITION:
+        # 分享版：聊天记录、设置、日志、导入缓存和临时文件全部放在程序目录的 LAC_data 里，
+        # 并创建默认工作文件夹 LAC_data\工作文件，避免写入系统 AppData 或和别的版本混用。
+        d = _program_dir() / f"{APP_NAME}_data"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / SHARE_WORK_SUBDIR).mkdir(parents=True, exist_ok=True)
+            probe = d / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return d
+        except Exception:
+            fallback = LEGACY_DATA_DIR
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
     for d in (_program_dir() / f"{APP_NAME}_data", LEGACY_DATA_DIR):
         try:
             d.mkdir(parents=True, exist_ok=True)
@@ -1268,6 +1287,9 @@ class Api:
         self._really_quitting = False
         self._settings = default_settings()
         self._settings.update(load_json(SETTINGS_FILE, {}))
+        if SHARE_EDITION:
+            # GitHub 分享版固定语音模型为 Qwen3-ASR 0.6B（兼容旧设置文件里的 auto / 1.7b）
+            self._settings["asr_model"] = ASR_SMALL
         self._settings.pop("oneapi_url", None)
         self._settings.pop("oneapi_key", None)
         # U 盘启动脚本用 LAC_OLLAMA_URL 指向 U 盘自带的 Ollama（默认 11435 端口，避免和本机已装的 Ollama 冲突）
@@ -1383,16 +1405,165 @@ class Api:
         self._load_stats_lock = threading.Lock()
         self._load_sampler_thread = None
         self._ollama_server_pid_cache = None
-        self._autostart_ollama_proc = None
-        self._autostart_ollama_logf = None
-        # 打开 LAC 时如果本机 Ollama 没在运行，自动把它拉起来（已运行则直接复用）
-        self._autostart_ollama()
+        # 分享版：启动时自动检测本机 Ollama（先探测保存地址、环境变量和常见端口，未运行但已安装时自动后台拉起）
+        self._share_ollama_proc = None
+        self._share_ollama_logf = None
+        self._share_ollama_url = ""
+        self._share_ollama_auto_started = False
+        if SHARE_EDITION:
+            self._share_detect_ollama()
         # 打开软件即在后台把语音模型载入 GPU 并固定在显存（keep_alive=-1）；auto 时按当前对话模型自动匹配
         threading.Thread(target=self._asr_warm_worker, args=(None,), daemon=True).start()
 
     # ---------------- 基础 ----------------
     def _url(self, path: str) -> str:
         return self._settings.get("ollama_url", "http://127.0.0.1:11434").rstrip("/") + path
+
+    @staticmethod
+    def _share_normalize_url(raw) -> str:
+        s = str(raw or "").strip()
+        if not s:
+            return ""
+        if "://" not in s:
+            s = "http://" + s
+        try:
+            p = urllib.parse.urlsplit(s)
+        except Exception:
+            return ""
+        host = p.hostname or ""
+        if not host:
+            return ""
+        try:
+            port = p.port
+        except Exception:
+            port = None
+        if not port:
+            port = 11434
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"{p.scheme or 'http'}://{host}:{port}"
+
+    def _share_probe_ollama(self, url: str, timeout: float = 1.2) -> bool:
+        try:
+            r = self._session.get(url.rstrip("/") + "/api/tags", timeout=timeout)
+            return r.status_code == 200
+        except Exception:
+            return False
+
+    def _share_set_ollama_url(self, url: str, save: bool = False):
+        url = url.rstrip("/")
+        self._share_ollama_url = url
+        self._settings["ollama_url"] = url
+        if save:
+            try:
+                save_json(SETTINGS_FILE, self._settings)
+            except Exception:
+                pass
+        logger.info("share: connected to Ollama %s", url)
+
+    def _share_detect_ollama(self):
+        """分享版自动检测本机 Ollama：先探测保存地址、环境变量和常见端口；没运行但已安装时后台启动 serve。"""
+        saved = self._share_normalize_url(self._settings.get("ollama_url")) or "http://127.0.0.1:11434"
+        env_host = self._share_normalize_url(os.environ.get("OLLAMA_HOST", ""))
+        cands = []
+        for u in (saved, self._env_ollama_url, env_host, *SHARE_OLLAMA_CANDIDATES):
+            nu = self._share_normalize_url(u)
+            if nu and nu not in cands:
+                cands.append(nu)
+        for u in cands:
+            if self._share_probe_ollama(u):
+                self._share_set_ollama_url(u, save=(u != saved))
+                return True
+
+        app_exe = _gguf_find_ollama_app_exe()
+        if app_exe:
+            logger.info("share: Ollama service not running, starting tray app %s", app_exe)
+            try:
+                try:
+                    os.startfile(app_exe, cwd=str(Path(app_exe).parent))
+                except Exception:
+                    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                             | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    subprocess.Popen([app_exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, cwd=str(Path(app_exe).parent),
+                                     creationflags=flags)
+                deadline = time.time() + 25
+                while time.time() < deadline:
+                    for u in cands:
+                        if self._share_probe_ollama(u):
+                            self._share_set_ollama_url(u, save=True)
+                            logger.info("share: detected Ollama after auto-start: %s", u)
+                            return True
+                    time.sleep(0.45)
+                logger.warning("share: Ollama tray app auto-start timed out")
+            except Exception:
+                logger.exception("share: failed to auto-start Ollama tray app")
+
+        exe = _gguf_find_local_ollama_exe()
+        if exe:
+            logger.info("share: Ollama service not running, starting %s", exe)
+            proc = None
+            try:
+                logf = open(DATA_DIR / "ollama_autostart.log", "ab", buffering=0)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                env = os.environ.copy()
+                # 不覆盖 OLLAMA_MODELS / OLLAMA_HOST，沿用目标电脑原本的 Ollama 模型库与端口配置
+                proc = subprocess.Popen(
+                    [exe, "serve"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=logf,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(Path(exe).parent),
+                    env=env,
+                    creationflags=flags,
+                )
+                self._share_ollama_proc = proc
+                self._share_ollama_logf = logf
+                self._share_ollama_auto_started = True
+            except Exception:
+                logger.exception("share: failed to auto-start Ollama")
+                proc = None
+            if proc is not None:
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    for u in cands:
+                        if self._share_probe_ollama(u):
+                            self._share_set_ollama_url(u, save=True)
+                            logger.info("share: detected Ollama after auto-start: %s", u)
+                            return True
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.45)
+
+        self._share_ollama_url = ""
+        self._settings["ollama_url"] = saved
+        logger.warning("share: Ollama not detected (saved=%s, exe=%s)", saved, exe or "not found")
+        return False
+
+    def _stop_share_ollama(self):
+        """退出时只停掉分享版自己拉起的 Ollama，不影响用户原本运行的服务。"""
+        if not getattr(self, "_share_ollama_auto_started", False):
+            return
+        proc = getattr(self, "_share_ollama_proc", None)
+        try:
+            if proc is not None and proc.poll() is None:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=8, creationflags=flags)
+        except Exception:
+            logger.exception("share: stop auto-started Ollama failed")
+        finally:
+            try:
+                if getattr(self, "_share_ollama_logf", None) is not None:
+                    self._share_ollama_logf.close()
+            except Exception:
+                pass
+            self._share_ollama_logf = None
+            self._share_ollama_proc = None
+            self._share_ollama_auto_started = False
 
     def _persist_settings(self, s):
         # 旧版（1.8.0）遗留的 One API 字段不再使用，直接清掉
@@ -1508,8 +1679,13 @@ class Api:
             "asr_warm": self.asr_warm_status()["state"],
             "platform": sys.platform,
             "portable": PORTABLE_WORKSPACE is not None,
+            "share_edition": SHARE_EDITION,
+            "ollama_detected": bool(self._share_ollama_url),
             "data_dir": str(DATA_DIR),
-            "default_work_dir": str(WORKSPACE_DIR) if WORKSPACE_DIR is not None else str(_program_dir()),
+            "default_work_dir": (
+                str(DATA_DIR / SHARE_WORK_SUBDIR) if SHARE_EDITION
+                else (str(WORKSPACE_DIR) if WORKSPACE_DIR is not None else str(_program_dir()))
+            ),
         }
 
     def _ollama_alive(self):
@@ -1519,94 +1695,12 @@ class Api:
         except Exception:
             return False
 
-    def _ollama_url_is_local(self) -> bool:
-        """当前配置的 Ollama 地址是不是本机（只有本机地址才自动启动 Ollama）。"""
-        raw = str(self._settings.get("ollama_url") or "http://127.0.0.1:11434").strip().lower()
-        host = raw.split("://", 1)[-1].split("/", 1)[0]
-        if "@" in host:
-            host = host.rsplit("@", 1)[-1]
-        if host.startswith("["):
-            host = host[1:].split("]", 1)[0]
-        else:
-            host = host.split(":", 1)[0]
-        return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "")
-
-    def _autostart_ollama(self) -> bool:
-        """打开 LAC 时自动启动本机 Ollama：已运行直接返回；没运行则优先启动 ollama app.exe，
-        找不到托盘程序时退回后台运行 ollama serve。启动后轮询等待服务就绪。"""
-        if PORTABLE_WORKSPACE is not None:
-            return False  # U 盘便携版用自己的 U 盘 Ollama
-        try:
-            if self._ollama_alive():
-                return True
-            if not self._ollama_url_is_local():
-                return False
-        except Exception:
-            pass
-        app_exe = _gguf_find_ollama_app_exe()
-        exe = _gguf_find_local_ollama_exe()
-        if not app_exe and not exe:
-            logger.info("Ollama not installed or not found; skip auto-start")
-            return False
-        try:
-            if app_exe:
-                logger.info("Ollama not running, auto-starting tray app: %s", app_exe)
-                try:
-                    os.startfile(app_exe, cwd=str(Path(app_exe).parent))
-                except Exception:
-                    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
-                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                             | getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    subprocess.Popen([app_exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, cwd=str(Path(app_exe).parent),
-                                     creationflags=flags)
-            else:
-                logger.info("Ollama not running, auto-starting: %s serve", exe)
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-                logf = open(DATA_DIR / "ollama_autostart.log", "ab", buffering=0)
-                proc = subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=logf,
-                                        stderr=subprocess.STDOUT, cwd=str(Path(exe).parent),
-                                        env=os.environ.copy(), creationflags=flags)
-                self._autostart_ollama_proc = proc
-                self._autostart_ollama_logf = logf
-        except Exception:
-            logger.exception("auto-start Ollama failed")
-            return False
-        deadline = time.time() + 25
-        while time.time() < deadline:
-            if self._ollama_alive():
-                logger.info("Ollama auto-start ready")
-                return True
-            proc = self._autostart_ollama_proc
-            if proc is not None and proc.poll() is not None:
-                break
-            time.sleep(0.45)
-        logger.warning("Ollama auto-start timed out")
-        return False
-
-    def _stop_autostart_ollama(self):
-        """退出时只清理本程序通过 ollama serve 后台拉起的进程（托盘 app 启动的 Ollama 保持运行）。"""
-        proc = getattr(self, "_autostart_ollama_proc", None)
-        try:
-            if proc is not None and proc.poll() is None:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               capture_output=True, timeout=8, creationflags=flags)
-        except Exception:
-            logger.exception("stop auto-started Ollama failed")
-        finally:
-            try:
-                if getattr(self, "_autostart_ollama_logf", None) is not None:
-                    self._autostart_ollama_logf.close()
-            except Exception:
-                pass
-            self._autostart_ollama_logf = None
-            self._autostart_ollama_proc = None
-
     def _asr_present(self, models=None):
         if models is None:
             models = self.list_models().get("models", [])
         names = {m["name"] for m in models}
+        if SHARE_EDITION:
+            return ASR_SMALL in names
         return any(n.startswith("frozenlab/qwen3-asr") for n in names)
 
     # ======================================================================
@@ -2468,6 +2562,8 @@ class Api:
             old_eff = self.resolve_asr_model()
             merged = default_settings()
             merged.update(s or {})
+            if SHARE_EDITION:
+                merged["asr_model"] = ASR_SMALL
             # 知识库列表由后端维护（生成进度会持续更新），前端保存设置时不覆盖服务器上的列表
             with self._kb_lock:
                 merged["knowledge_bases"] = list(self._settings.get("knowledge_bases") or [])
@@ -3609,6 +3705,13 @@ class Api:
                     pass
         elif raw:
             root = Path(raw)
+        elif SHARE_EDITION:
+            # 分享版：默认工作文件夹放在程序目录的 LAC_data\工作文件，所有运行产生的文件都跟着程序目录走
+            root = DATA_DIR / SHARE_WORK_SUBDIR
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                root = _program_dir()
         else:
             root = _program_dir()
         try:
@@ -4737,6 +4840,8 @@ class Api:
         - 设置为 auto（默认）→ 看当前对话模型体量：≥ 4GB 的“大模型”配 0.6B（约 1GB 显存，能共存），
           小于 4GB 的“小模型”配 1.7B（约 2.7GB 显存，精度更高，也能共存）。
         """
+        if SHARE_EDITION:
+            return ASR_SMALL
         if models is None:
             models = self.list_models().get("models", [])
         by_name = {m["name"]: m for m in models}
@@ -4763,8 +4868,12 @@ class Api:
         if chat_model is None:
             chat_model = self._settings.get("chat_model") or ""
         by_name = {m["name"]: m for m in models}
-        want = policy or self._settings.get("asr_model") or ASR_AUTO
-        chosen = self.resolve_asr_model(chat_model, models) if want == ASR_AUTO else want
+        if SHARE_EDITION:
+            want = ASR_SMALL
+            chosen = ASR_SMALL
+        else:
+            want = policy or self._settings.get("asr_model") or ASR_AUTO
+            chosen = self.resolve_asr_model(chat_model, models) if want == ASR_AUTO else want
         size = int((self._model_entry(by_name, chat_model) or {}).get("size") or 0)
         return {
             "ok": True,
@@ -6105,9 +6214,10 @@ class Api:
             except Exception:
                 logger.exception("stop portable ollama error")
             try:
-                self._stop_autostart_ollama()
+                if SHARE_EDITION:
+                    self._stop_share_ollama()
             except Exception:
-                logger.exception("stop auto-started ollama error")
+                logger.exception("stop share ollama error")
             for w in (self._float_win, self._window):
                 try:
                     if w is not None:

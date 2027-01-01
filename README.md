@@ -14,7 +14,7 @@ LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行
 | [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
 | [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
 
-> GitHub Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
+> GitHub 仓库源码和 Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
 
 ### 2. 安装 Ollama
 
@@ -75,6 +75,8 @@ pip install -r requirements.txt
 
 python app.py
 ```
+
+仓库源码与 Release 安装包使用同一套分享版代码：语音模型固定为 Qwen3-ASR 0.6B，首次运行会在程序目录生成 `LAC_data` 保存设置和聊天数据。运行前仍需按上面的步骤安装 Ollama、语音模型 0.6B 和向量模型 0.6B。
 
 ## 主要功能
 

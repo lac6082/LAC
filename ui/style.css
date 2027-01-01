@@ -724,6 +724,19 @@ body[data-theme="dark"] .err-box { background: #3a1c1e; color: #ff9c9f; border-c
 .api-test-result.bad { color: var(--danger); }
 
 /* ---------- 设置：导入 GGUF 模型 ---------- */
+.gguf-sources {
+  margin: -2px 0 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg-soft);
+}
+.gguf-sources-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 7px; }
+.gguf-source-list { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.gguf-source-link {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--accent);
+  padding: 5px 9px; font-size: 12px; line-height: 1.4; cursor: pointer; font-family: inherit;
+  transition: border-color .15s, background .15s;
+}
+.gguf-source-link:hover { border-color: var(--accent); background: var(--accent-soft); }
+.gguf-sources-tip { margin-top: 7px; font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
 .gguf-usb-note {
   margin: -2px 0 10px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--accent-soft); color: var(--accent); font-size: 11.5px; line-height: 1.55;
