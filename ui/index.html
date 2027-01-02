@@ -35,6 +35,7 @@
     <div class="conv-search-wrap">
       <input id="convSearch" type="text" placeholder="搜索历史对话（标题 / 内容）…" autocomplete="off">
       <button type="button" id="convSearchClear" title="清空搜索">×</button>
+      <button type="button" id="convFavFilter" title="只看收藏的对话">★</button>
     </div>
 
     <div class="conv-scroll" id="convList"></div>
@@ -62,6 +63,9 @@
       <div class="head-title" id="chatTitle">新对话</div>
       <button class="icon-btn head-convset" id="btnConvSettings" title="当前对话设置：名称 / 记忆模式 / 对话提示词 / 上下文窗口">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.2a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.2a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.2a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9v.1a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.2a1.7 1.7 0 00-1.4 1z"/></svg>
+      </button>
+      <button class="icon-btn head-find" id="btnConvFind" title="在当前对话内搜索 (Ctrl+F)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
       </button>
       <div class="head-right">
         <div class="kb-pill" id="kbWrap">
@@ -94,6 +98,17 @@
         </div>
       </div>
     </header>
+
+    <div class="conv-find-bar hidden" id="convFindBar">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="convFindInput" type="text" placeholder="在当前对话内搜索…（Enter 下一个，Shift+Enter 上一个）" autocomplete="off">
+      <span class="cf-count" id="convFindCount">0 / 0</span>
+      <button type="button" class="btn-ghost small" id="convFindPrev" title="上一个">↑</button>
+      <button type="button" class="btn-ghost small" id="convFindNext" title="下一个">↓</button>
+      <button type="button" class="icon-btn" id="convFindClose" title="关闭 (Esc)">×</button>
+    </div>
+
+    <div class="diag-banner hidden" id="diagBanner"></div>
 
     <div class="msg-sel-bar hidden" id="msgSelBar">
       <span class="ms-tip">选择要删除的对话内容</span>
@@ -161,6 +176,7 @@
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4 2.5-2.5z"/></svg>
               <span>工作 关</span>
             </button>
+            <button class="chip-btn" id="btnPromptLib" title="提示词模板：点击选择模板插入输入框">📝 模板</button>
             <span class="space-hint" id="spaceHint">长按 <kbd>空格</kbd> 说话</span>
           </div>
           <div class="tools-right">
@@ -170,6 +186,7 @@
             </button>
           </div>
         </div>
+        <div class="prompt-menu hidden" id="promptMenu"></div>
       </div>
       <div class="composer-foot"><span id="footInfo">本地模型 · 语音识别 Qwen3-ASR · 全程离线</span></div>
     </div>
@@ -291,6 +308,30 @@
           <label>系统提示词</label>
           <textarea id="setSystem" rows="3" placeholder="给模型设定角色或回答风格…"></textarea>
         </div>
+        <div class="set-sub mp-box">
+          <div class="set-sub-head">模型专属参数 <span class="h3-sub">只对选中的这个模型生效，留空则沿用上面的全局设置</span></div>
+          <div class="field-row">
+            <label>选择模型</label>
+            <select id="mpModelSelect"></select>
+          </div>
+          <div class="field-row">
+            <label>专属温度</label>
+            <input id="mpTemp" type="number" min="0" max="2" step="0.05" placeholder="留空 = 用全局温度">
+          </div>
+          <div class="field-row">
+            <label>专属上下文 tokens</label>
+            <input id="mpCtx" type="number" min="512" step="512" placeholder="留空 = 按显存自动推荐">
+          </div>
+          <div class="field-row col">
+            <label>专属系统提示词</label>
+            <textarea id="mpSystem" rows="2" placeholder="留空 = 用上面的全局系统提示词"></textarea>
+          </div>
+          <div class="api-note" id="mpAdvice"></div>
+          <div class="mp-btns">
+            <button type="button" class="btn-ghost small" id="btnApplyMpAdvice">填入推荐上下文</button>
+            <button type="button" class="btn-ghost small hidden" id="btnAdviceCpu">按建议开启纯 CPU</button>
+          </div>
+        </div>
       </section>
 
       <section class="set-sec" id="modelMgrSec">
@@ -303,6 +344,41 @@
         </div>
         <div class="api-note" id="modelCheckResult"></div>
         <div class="mmgr-list" id="modelMgrList"></div>
+      </section>
+
+      <section class="set-sec" id="inferPrivacySec">
+        <h3>推理与隐私 <span class="h3-sub">常驻时长 · 空闲释放 · 自动回退 · CPU 线程 · 第三方上传</span></h3>
+        <div class="field-row">
+          <label>模型常驻时长</label>
+          <select id="setKeepAlive">
+            <option value="5m">5 分钟（更省显存）</option>
+            <option value="15m">15 分钟（默认）</option>
+            <option value="30m">30 分钟</option>
+            <option value="1h">1 小时</option>
+            <option value="0">回答完立即卸载（最省显存）</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>空闲自动卸载（分钟）</label>
+          <input id="setIdleUnload" type="number" min="0" max="720" step="5" placeholder="0 = 关闭（保留语音/向量模型）">
+        </div>
+        <div class="field-row">
+          <label>纯 CPU 线程数</label>
+          <input id="setCpuThreads" type="number" min="0" max="128" step="1" placeholder="0 = 自动">
+        </div>
+        <label class="switch-row">
+          <span>显存不足报错时自动切换纯 CPU 推理重试一次</span>
+          <input type="checkbox" id="setAutoCpuFallback">
+        </label>
+        <label class="switch-row">
+          <span>禁止上传对话内容到第三方 API（隐藏所有云端模型）</span>
+          <input type="checkbox" id="setBlockThirdApi">
+        </label>
+        <label class="switch-row">
+          <span>每次用第三方 API 发送前先弹窗确认</span>
+          <input type="checkbox" id="setWarnThirdApi">
+        </label>
+        <div class="api-note">API Key 使用 Windows DPAPI 加密后保存到本机 settings.json（不再明文落盘）；空闲自动卸载会保留常驻的语音模型和向量模型。「开机预加载」可在模型管理列表里给常用模型打勾。</div>
       </section>
 
       <section class="set-sec" id="ggufImportSec">
@@ -366,14 +442,41 @@
           <label>只读取这些扩展名</label>
           <input id="setKbExts" type="text" placeholder="留空=全部支持类型；如 pdf,docx,md,txt,png">
         </div>
+        <label class="switch-row">
+          <span>混合检索：向量 + 关键词（BM25/词项）+ 轻量重排（推荐）</span>
+          <input type="checkbox" id="setKbHybrid">
+        </label>
         <div class="api-note">增量索引：只重新读取新增或修改的文件，未变化的文件直接复用旧文本块和向量，不会每次重建全部；这些过滤设置保存后，在知识库列表里点「重建」生效。图片（PNG/JPG 等）和扫描版 PDF 需要程序内置 OCR 组件才能识别文字，没有 OCR 时会在索引状态里提示跳过了多少个扫描件。</div>
       </section>
 
       <section class="set-sec" id="webApiSec">
-        <h3>联网搜索 API <span class="h3-sub">可选 · 留空使用内置联网搜索</span></h3>
+        <h3>联网搜索 API <span class="h3-sub">可选 · 留空使用内置联网搜索 · 支持多服务商自动回退</span></h3>
+        <div class="field-row">
+          <label>搜索策略</label>
+          <select id="setWebProvider">
+            <option value="auto">自动（有 Key 优先用 API，失败回退内置）</option>
+            <option value="langsearch">只用 LangSearch（失败回退内置）</option>
+            <option value="tavily">Tavily（失败回退内置）</option>
+            <option value="serper">Serper · Google（失败回退内置）</option>
+            <option value="searxng">自建 SearXNG（失败回退内置）</option>
+            <option value="builtin">只用内置 Bing + 360</option>
+          </select>
+        </div>
         <div class="field-row col">
           <label>LangSearch API Key</label>
-          <input id="setWebSearchApiKey" type="password" autocomplete="off" placeholder="留空 = 使用 LAC 内置的 Bing + 360 联网搜索">
+          <input id="setWebSearchApiKey" type="password" autocomplete="off" placeholder="留空 = 不使用 LangSearch">
+        </div>
+        <div class="field-row col">
+          <label>Tavily API Key</label>
+          <input id="setTavilyKey" type="password" autocomplete="off" placeholder="可选，https://tavily.com 注册获取">
+        </div>
+        <div class="field-row col">
+          <label>Serper API Key（Google）</label>
+          <input id="setSerperKey" type="password" autocomplete="off" placeholder="可选，https://serper.dev 注册获取">
+        </div>
+        <div class="field-row col">
+          <label>SearXNG 地址</label>
+          <input id="setSearxngUrl" type="text" autocomplete="off" placeholder="可选，如 http://127.0.0.1:8080（需开启 json 输出）">
         </div>
         <div class="field-row">
           <label>时间筛选</label>
@@ -389,7 +492,11 @@
           <label>限定站点</label>
           <input id="setWebSite" type="text" placeholder="可选，如 gov.cn（留空=全网）">
         </div>
-        <div class="api-note">填入 LangSearch 的 API Key 后，联网搜索会优先调用 API（返回标题、摘要和正文节选）；不填、额度用完或调用失败时自动回退到 LAC 自带的内置联网搜索。时间筛选只对 LangSearch 生效；限定站点同时作用于两种搜索；同一搜索词 10 分钟内命中缓存不重复消耗额度。每次搜索用的引擎、是否缓存、回退原因和筛选条件会显示在回答上方的检索资料框里。</div>
+        <label class="switch-row">
+          <span>用当前模型智能改写搜索词（本机模型超时自动回退启发式清洗）</span>
+          <input type="checkbox" id="setWebRewrite">
+        </label>
+        <div class="api-note">支持 LangSearch / Tavily / Serper / 自建 SearXNG 和内置 Bing + 360；某个服务商无 Key、额度用完或调用失败时自动按顺序回退到下一个，最后回退内置搜索。搜索会抓取正文并做相关性重排，回答里用 [编号] 标注来源。时间筛选对内置搜索无效；同一搜索词 10 分钟内命中缓存；API Key 已用 DPAPI 加密保存。</div>
       </section>
 
       <section class="set-sec">
@@ -452,7 +559,32 @@
           <span>写入 / 新建文件夹 / 删除 / 运行命令前先让我确认</span>
           <input type="checkbox" id="setWorkConfirm">
         </label>
-        <div class="conv-win-note">工作模式只能访问工作文件夹内的文件（相对路径），程序自己的 LAC_data 数据目录和 LACP.exe 受保护不可修改；覆盖写入前自动备份 .bak-…，删除的文件移到 .agent_trash 回收目录。输入框下方「工作 开/关」按钮控制本次是否启用。</div>
+        <div class="conv-win-note">工作模式只能访问工作文件夹内的文件（相对路径），程序自己的 LAC_data 数据目录和 LACP.exe 受保护不可修改；覆盖写入前自动备份 .bak-…，删除的文件移到 .agent_trash 回收目录。输入框下方「工作 开/关」按钮控制本次是否启用。安全策略：格式化磁盘、关机、改系统注册表、全盘删除、下载脚本直接执行等高危命令会被直接拦截（即使确认也不执行）；网页与导入文件中疑似「忽略之前指令 / 输出系统提示词」的文字会被当作普通资料并在界面提醒。</div>
+      </section>
+
+      <section class="set-sec" id="diagSec">
+        <h3>诊断、更新与提示词模板 <span class="h3-sub">启动自检 · 日志 · 诊断包 · 更新检查</span></h3>
+        <div class="mmgr-actions">
+          <button type="button" class="btn-ghost small" id="btnDiagRun">启动自检</button>
+          <button type="button" class="btn-ghost small" id="btnLogs">查看日志</button>
+          <button type="button" class="btn-ghost small" id="btnExportDiag">导出诊断包</button>
+          <button type="button" class="btn-ghost small" id="btnCheckUpdate">检查更新</button>
+        </div>
+        <div class="api-note" id="diagResult"></div>
+        <pre class="log-view hidden" id="logView"></pre>
+        <label class="switch-row">
+          <span>启动时自动检查新版本（只提示，不自动下载替换）</span>
+          <input type="checkbox" id="setAutoCheckUpdate">
+        </label>
+        <div class="set-sub">
+          <div class="set-sub-head">提示词模板 <span class="h3-sub">点输入框下方「📝 模板」一键插入</span></div>
+          <div id="promptTplList" class="tpl-list"></div>
+          <div class="tpl-add-row">
+            <input id="tplNewName" type="text" maxlength="30" placeholder="模板名称，如：翻译成英文">
+            <input id="tplNewContent" type="text" maxlength="300" placeholder="模板内容，如：请把下面内容翻译成英文：">
+            <button type="button" class="btn-ghost small" id="btnAddTpl">＋ 添加模板</button>
+          </div>
+        </div>
       </section>
 
       <section class="set-sec">
@@ -496,6 +628,19 @@
           <label>对话提示词</label>
           <textarea id="convPrompt" rows="4" placeholder="例如：请用简短口语化的方式回答。&#10;保存后，这个对话里你发的每一句话前面都会自动加上这段提示词（气泡里不显示，但模型能看到）。"></textarea>
         </div>
+        <div class="field-row">
+          <label>标签（逗号分隔）</label>
+          <input id="convTags" type="text" maxlength="120" placeholder="如：小说, 工作, 待整理">
+        </div>
+        <label class="switch-row">
+          <span>收藏这个对话（侧边栏点 ★ 可只看收藏）</span>
+          <input type="checkbox" id="convFavorite">
+        </label>
+        <div class="field-row col">
+          <label>继承记忆（可选）</label>
+          <select id="convInherit"><option value="">不继承其他对话</option></select>
+          <div class="conv-win-note">选择另一个历史对话后，会把它自动压缩后的摘要作为长期记忆带入本对话（不会把整段原文塞进上下文）；侧边栏切换对话后生效。</div>
+        </div>
         <div class="field-row col" id="convMemModeBlock">
           <label>对话记忆模式</label>
           <div class="mem-mode-grid" id="convMemModeGrid">
@@ -526,12 +671,20 @@
           <div class="conv-win-hint" id="convWinStat"></div>
           <div class="conv-win-note" id="convModeNote">上限会按当前选择的模型、显卡实时显存占用、常驻语音模型和向量模型（混合模式 / 纯历史知识库模式 / 启用外部知识库时预留约 1.0 GB）自动计算；切换模型、知识库或记忆模式后上限和推荐值会跟着变。输入超过上限会自动改成上限，留空则使用默认推荐值。滑动窗口按「一轮问答」（你的提问 + 模型的一次输出）划分，从最新一轮往前累加；纯历史知识库模式只发送本轮最新问题，不发送旧的滑动窗口上下文。</div>
         </div>
+        <div class="set-sub">
+          <div class="set-sub-head">导出选项</div>
+          <label class="switch-row"><span>导出包含思考过程</span><input type="checkbox" id="convExportThinking"></label>
+          <label class="switch-row"><span>导出包含参考来源链接</span><input type="checkbox" id="convExportSources"></label>
+        </div>
       </section>
     </div>
     <div class="modal-foot conv-foot">
       <div class="conv-foot-left">
         <button type="button" class="btn-ghost small" id="btnExportMd" title="导出当前对话为 Markdown 文件">导出 MD</button>
         <button type="button" class="btn-ghost small" id="btnExportTxt" title="导出当前对话为 TXT 文件">导出 TXT</button>
+        <button type="button" class="btn-ghost small" id="btnExportDocx" title="导出当前对话为 Word (.docx) 文件">导出 Word</button>
+        <button type="button" class="btn-ghost small" id="btnExportPdf" title="导出当前对话为 PDF 文件">导出 PDF</button>
+        <button type="button" class="btn-ghost small" id="btnOpenWorkFolder" title="打开工作文件夹">工作文件夹</button>
       </div>
       <div class="conv-foot-right">
         <button class="btn-ghost" id="btnConvCancel">取消</button>
