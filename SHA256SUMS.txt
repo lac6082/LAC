@@ -1,0 +1,2 @@
+af62566f1fbdf3bba741ebfbce5af3a5da5258a11cf2ad3f540f0f76dcd80295  LAC-Setup-2.7.0.exe
+75be069f377955ea015620adf0531999e9624329bfde35e2c7f11213fc361570  LAC-Setup-2.7.0-Lite.exe
