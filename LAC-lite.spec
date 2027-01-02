@@ -9,7 +9,7 @@ datas = [(str(ROOT / 'ui'), 'ui'), (str(ROOT / 'assets' / 'lhm'), 'assets' / 'lh
 binaries = []
 hiddenimports = ['webview.platforms.edgechromium', 'clr_loader', 'clr', 'pythonnet', 'PIL.ImageOps', 'psutil']
 
-for package in ('sounddevice', 'webview', 'pypdf', 'soundfile'):
+for package in ('sounddevice', 'webview', 'pypdf', 'soundfile', 'imageio_ffmpeg'):
     try:
         tmp_ret = collect_all(package)
         datas += tmp_ret[0]
@@ -17,7 +17,7 @@ for package in ('sounddevice', 'webview', 'pypdf', 'soundfile'):
         hiddenimports += tmp_ret[2]
     except Exception:
         continue
-hiddenimports += ['fitz', 'pymupdf', 'lac_ext']
+hiddenimports += ['fitz', 'pymupdf', 'lac_ext', 'lac_v27']
 
 a = Analysis(
     [str(ROOT / 'app.py')],
