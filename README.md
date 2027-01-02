@@ -345,7 +345,7 @@ LAC/
 ├─ LAC-lite.spec     # PyInstaller 轻量版打包配置（不含 OCR）
 ├─ sign_release.ps1  # 可选的代码签名脚本（需自备证书）
 ├─ scripts/build_release.ps1  # 一键构建完整/轻量 exe 并生成校验文件
-├─ .github/workflows/build.yml  # GitHub Actions 自动构建 Windows 可执行文件
+├─ scripts/github-workflow-build.yml  # GitHub Actions 自动构建模板（复制到 .github/workflows/build.yml 并在有 workflow 权限的 Token 下提交即可启用）
 ├─ requirements.txt  # Python 依赖
 └─ LICENSE
 ```
