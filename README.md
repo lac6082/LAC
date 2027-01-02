@@ -159,8 +159,10 @@ LAC 内置的 Bing + 360 联网搜索不需要任何 Key，安装后即可使用
 | --- | --- |
 | [LAC-Setup-2.6.0-Lite.exe](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Setup-2.6.0-Lite.exe) | **轻量安装包（约 97 MB）**：不含 OCR 组件，其他功能与完整版一致，默认安装到 `D:\LACShare` |
 | [LAC-Setup-2.6.0.exe](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Setup-2.6.0.exe) | **完整安装包（约 175 MB）**：内置 OCR（图片和扫描版 PDF 可识别文字），默认安装到 `D:\LACShare` |
-| [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
-| [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
+| [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
+| [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
+
+> 语音模型与向量模型文件未改动，仍从 v2.5.0 Release 下载（上面两个模型链接已指向 v2.5.0）；主程序安装包请下载 v2.6.0。
 
 > GitHub 仓库源码和 Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
 
