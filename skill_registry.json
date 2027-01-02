@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "updated": "2027-01-02",
+  "note": "LAC 2.7 技能仓库注册表。每个条目的 url 指向含 SKILL.md 的 GitHub 仓库，LAC 设置 → 技能生态可拉取并预览安装（安装前会做安全扫描）。",
+  "skills": [
+    {
+      "id": "anthropics-skills",
+      "name": "Anthropic 官方技能集",
+      "url": "https://github.com/anthropics/skills",
+      "description": "Anthropic 开源的 Agent Skills 示例（文档处理 docx/pdf/pptx/xlsx、设计、网页等）",
+      "tags": ["官方", "办公", "文档"],
+      "version": "latest",
+      "source": "registry"
+    },
+    {
+      "id": "superpowers",
+      "name": "Superpowers 技能库",
+      "url": "https://github.com/obra/superpowers",
+      "description": "社区流行的通用工作流技能集合（规划、调试、测试驱动、代码审查等）",
+      "tags": ["社区", "编程", "工作流"],
+      "version": "latest",
+      "source": "registry"
+    },
+    {
+      "id": "composiohq-awesome-claude-skills",
+      "name": "Awesome Claude Skills 合集",
+      "url": "https://github.com/ComposioHQ/awesome-claude-skills",
+      "description": "社区整理的 Claude Skills 资源合集，覆盖办公、写作、数据、自动化等场景",
+      "tags": ["社区", "合集", "效率"],
+      "version": "latest",
+      "source": "registry"
+    },
+    {
+      "id": "wshobson-agents",
+      "name": "Agents 技能与子代理合集",
+      "url": "https://github.com/wshobson/agents",
+      "description": "面向工程开发的 Claude 子代理与技能集合（前端、后端、测试、运维等）",
+      "tags": ["社区", "编程", "工程"],
+      "version": "latest",
+      "source": "registry"
+    },
+    {
+      "id": "davila7-claude-code-templates",
+      "name": "Claude Code Templates",
+      "url": "https://github.com/davila7/claude-code-templates",
+      "description": "包含技能、命令、代理与项目模板的集合，适合按需挑选导入",
+      "tags": ["社区", "模板", "编程"],
+      "version": "latest",
+      "source": "registry"
+    }
+  ]
+}
