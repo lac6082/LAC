@@ -323,6 +323,48 @@
     set('monLegendPower', cpuMode ? 'CPU 功耗' : '功耗');
     const appsSec = $('#monAppsSec');
     if (appsSec) appsSec.classList.toggle('hidden', cpuMode);
+    const procSec = $('#monMemProcSec');
+    if (procSec) procSec.classList.toggle('hidden', !cpuMode);
+  }
+
+  function renderMemProcesses(mp) {
+    const box = $('#monProcs');
+    if (!box) return;
+    const countEl = $('#monProcCount');
+    const hintEl = $('#monProcHint');
+    const list = (mp && mp.processes) || [];
+    if (!mp || mp.ok === false) {
+      if (countEl) countEl.textContent = '--';
+      if (hintEl) hintEl.textContent = '已排除系统必要进程、LAC 本身和 Ollama 服务';
+      box.innerHTML = `<div class="mm-empty bad">读取程序列表失败${mp && mp.error ? '：' + esc(mp.error) : ''}</div>`;
+      return;
+    }
+    if (countEl) countEl.textContent = list.length + ' 个';
+    if (hintEl) {
+      const total = Number(mp.listed_mb || 0);
+      const pct = Number(mp.listed_percent || 0);
+      const totalTxt = total >= 1024 ? (total / 1024).toFixed(1) + ' GB' : Math.round(total) + ' MB';
+      const pctTxt = pct >= 10 ? pct.toFixed(0) + '%' : pct.toFixed(1) + '%';
+      hintEl.textContent = `共占用 ${totalTxt}（占内存 ${pctTxt}）；已排除系统必要进程、LAC 和 Ollama`;
+    }
+    if (!list.length) {
+      box.innerHTML = '<div class="mm-empty">没有可关闭的非系统程序<small>当前内存主要被系统或 Ollama 模型占用</small></div>';
+      return;
+    }
+    box.innerHTML = list.map(p => {
+      const mb = Number(p.memory_mb || 0);
+      const pct = Number(p.memory_percent || 0);
+      const memTxt = mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB';
+      const pctTxt = pct >= 10 ? pct.toFixed(0) + '%' : (pct >= 1 ? pct.toFixed(1) + '%' : pct.toFixed(2) + '%');
+      const cnt = Number(p.count || 0) > 1 ? ` <span class="mon-proc-cnt">×${Number(p.count)}</span>` : '';
+      return `<div class="mon-proc-row">
+        <div class="mon-proc-main">
+          <div class="mon-proc-name" title="${esc(p.exe || p.name || '')}">${esc(p.name || '')}${cnt}</div>
+          <div class="mon-proc-meta">${memTxt} · 占内存 <b>${pctTxt}</b></div>
+        </div>
+        <button type="button" class="mon-proc-kill" data-proc-kill="${esc(p.name || '')}" title="结束这个程序并释放内存">结束</button>
+      </div>`;
+    }).join('');
   }
 
   function renderCpuMonitor(s) {
@@ -337,6 +379,7 @@
       $('#monModelCount').textContent = '--';
       const ab = $('#btnCpuAdmin');
       if (ab) ab.classList.toggle('hidden', !!(s && s.is_admin));
+      renderMemProcesses(s && s.mem_processes);
       return;
     }
     live.className = 'mon-live ok';
@@ -429,6 +472,7 @@
         </div>`;
       }).join('');
     }
+    renderMemProcesses(s.mem_processes);
   }
 
   function renderMonitor(s) {
@@ -4541,6 +4585,32 @@
         toast('管理员重启失败：' + ((r && r.error) || '未知错误'), 4500);
       }
     });
+    // 纯 CPU 面板：内存中的程序列表 / 刷新 / 结束程序
+    const monProcsEl = $('#monProcs');
+    if (monProcsEl) monProcsEl.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-proc-kill]');
+      if (!btn || btn.disabled) return;
+      const pname = btn.dataset.procKill || '';
+      if (!pname) return;
+      const ok = window.confirm(`确定结束「${pname}」吗？\n\n未保存的内容会丢失，正在运行的任务也会中断。\n结束成功后它的内存会被释放。`);
+      if (!ok) return;
+      const oldTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '…';
+      let r;
+      try { r = await api().kill_memory_process(pname); } catch (e) { r = { ok: false, error: String(e) }; }
+      if (r && r.ok) {
+        toast(r.message || ('已关闭 ' + pname), 3500);
+      } else {
+        toast('关闭失败：' + ((r && r.error) || '未知错误'), 4500);
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
+      pollMonitor();
+    });
+    const btnMemProcRefresh = $('#btnMemProcRefresh');
+    if (btnMemProcRefresh) btnMemProcRefresh.addEventListener('click', () => pollMonitor());
+
     // 设置 -> 模型管理
     const btnModelCheck = $('#btnModelCheck');
     const modelCheckResult = $('#modelCheckResult');

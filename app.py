@@ -7957,6 +7957,190 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e), "vram_total_mb": 0, "vram_free_mb": 0, "vram_used_mb": 0}
 
+    # ---------------- 纯 CPU 模式：内存中的程序列表 / 结束程序 ----------------
+    _MEM_PROTECTED_NAMES = {
+        "system", "system idle process", "registry", "memory compression", "secure system",
+        "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "lsa.exe",
+        "svchost.exe", "fontdrvhost.exe", "dwm.exe", "explorer.exe", "sihost.exe", "taskhostw.exe",
+        "ctfmon.exe", "runtimebroker.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe",
+        "searchhost.exe", "textinputhost.exe", "applicationframehost.exe", "searchindexer.exe",
+        "spoolsv.exe", "audiodg.exe", "conhost.exe", "wudfhost.exe", "wmiprvse.exe", "msmpeng.exe",
+        "nissrv.exe", "securityhealthservice.exe", "securityhealthsystray.exe", "sgrmbroker.exe",
+        "sppsvc.exe", "dashost.exe", "lsaiso.exe", "credentialuibroker.exe", "lockapp.exe",
+        "useroobebroker.exe", "widgetsservice.exe", "widgets.exe", "phoneexperiencehost.exe",
+        "crossdeviceservice.exe", "lac.exe", "lacp.exe", "msedgewebview2.exe", "ollama.exe",
+        "ollama app.exe", "llama-server.exe", "ollama_llama_server.exe",
+    }
+
+    @staticmethod
+    def _win_session_id(pid):
+        try:
+            import ctypes
+            sid = ctypes.c_uint32(0)
+            if ctypes.windll.kernel32.ProcessIdToSessionId(int(pid), ctypes.byref(sid)):
+                return int(sid.value)
+        except Exception:
+            pass
+        return -1
+
+    def _memory_process_groups(self):
+        """返回 (vm, total, groups)，只统计当前交互会话里的普通用户程序。
+        排除 Windows 系统目录/系统账户进程、会话 0 服务、LAC 自身及其 WebView2 子进程、Ollama 服务进程。"""
+        if psutil is None:
+            return None
+        try:
+            vm = psutil.virtual_memory()
+        except Exception:
+            return None
+        total = float(vm.total or 0)
+        if total <= 0:
+            return None
+        groups = {}
+        self_pid = os.getpid()
+        my_sid = self._win_session_id(self_pid) if os.name == "nt" else -1
+        win_dir = (os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows").rstrip("\\/").lower()
+        protected = self._MEM_PROTECTED_NAMES
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                info = proc.info or {}
+                pid = int(info.get("pid") or 0)
+                raw_name = str(info.get("name") or "").strip()
+                if pid <= 4 or pid == self_pid or not raw_name:
+                    continue
+                low = raw_name.lower()
+                if low in protected:
+                    continue
+                if my_sid >= 0 and self._win_session_id(pid) != my_sid:
+                    continue
+                try:
+                    exe = str(proc.exe() or "")
+                except Exception:
+                    continue
+                if not exe:
+                    continue
+                exe_low = exe.replace("/", "\\").lower()
+                if exe_low.startswith(win_dir + "\\") or "\\windows defender\\" in exe_low:
+                    continue
+                try:
+                    uname = str(proc.username() or "").lower()
+                    if uname.startswith(("nt authority\\", "font driver host\\", "window manager\\")):
+                        continue
+                except Exception:
+                    pass
+                try:
+                    rss = int(proc.memory_info().rss or 0)
+                except Exception:
+                    continue
+                if rss <= 0:
+                    continue
+                g = groups.get(low)
+                if g is None:
+                    g = {"name": raw_name, "exe": exe, "memory_bytes": 0, "pids": [], "count": 0}
+                    groups[low] = g
+                g["memory_bytes"] += rss
+                g["pids"].append(pid)
+                g["count"] += 1
+            except Exception:
+                continue
+        return vm, total, groups
+
+    def _memory_process_snapshot(self):
+        res = self._memory_process_groups()
+        if res is None:
+            return {"ok": False, "error": "无法读取内存 / 进程信息", "processes": []}
+        vm, total, groups = res
+        items = []
+        listed = 0
+        for low, g in groups.items():
+            b = g["memory_bytes"]
+            listed += b
+            items.append({
+                "name": g["name"],
+                "exe": g["exe"],
+                "count": g["count"],
+                "memory_mb": round(b / 1048576.0, 1),
+                "memory_percent": round(b / total * 100.0, 2),
+            })
+        items.sort(key=lambda x: x["memory_mb"], reverse=True)
+        return {
+            "ok": True,
+            "total_mb": round(vm.total / 1048576.0, 1),
+            "used_mb": round(vm.used / 1048576.0, 1),
+            "used_percent": round(float(vm.percent), 1),
+            "listed_mb": round(listed / 1048576.0, 1),
+            "listed_percent": round(listed / total * 100.0, 2),
+            "processes": items,
+        }
+
+    def kill_memory_process(self, name):
+        """结束纯 CPU 面板里选中的普通用户程序（按可执行文件名分组，先重新校验安全过滤）。"""
+        if psutil is None:
+            return {"ok": False, "error": "当前环境缺少 psutil，无法管理进程"}
+        target = str(name or "").strip()
+        if not target:
+            return {"ok": False, "error": "缺少程序名"}
+        low = target.lower()
+        if low in self._MEM_PROTECTED_NAMES:
+            return {"ok": False, "error": "该程序受保护，不能结束"}
+        res = self._memory_process_groups()
+        if res is None:
+            return {"ok": False, "error": "无法读取进程列表"}
+        _vm, _total, groups = res
+        g = groups.get(low)
+        if not g:
+            return {"ok": False, "error": "该程序已退出或不可关闭"}
+
+        rss_before = {}
+        procs = []
+        failed = []
+        for pid in g["pids"]:
+            try:
+                p = psutil.Process(pid)
+                if str(p.name() or "").strip().lower() != low:
+                    continue
+                try:
+                    rss_before[pid] = int(p.memory_info().rss or 0)
+                except Exception:
+                    rss_before[pid] = 0
+                p.terminate()
+                procs.append(p)
+            except psutil.NoSuchProcess:
+                continue
+            except Exception as e:
+                failed.append(f"PID {pid}: {e}")
+        if not procs:
+            return {"ok": False, "error": failed[0] if failed else "该程序已退出"}
+
+        gone = []
+        alive = list(procs)
+        try:
+            gone, alive = psutil.wait_procs(procs, timeout=2.5)
+            if alive:
+                for p in alive:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                gone2, alive = psutil.wait_procs(alive, timeout=1.5)
+                gone = list(gone) + list(gone2)
+        except Exception:
+            pass
+        alive_pids = {p.pid for p in alive}
+        killed_pids = {p.pid for p in gone if p.pid not in alive_pids}
+        if not killed_pids:
+            detail = failed[0] if failed else "进程未能结束（可能需要管理员权限）"
+            return {"ok": False, "error": detail}
+        freed = sum(rss_before.get(pid, 0) for pid in killed_pids)
+        freed_mb = round(freed / 1048576.0, 1)
+        msg = f"已关闭 {g['name']}（{len(killed_pids)} 个进程），释放约 {freed_mb:.1f} MB 内存"
+        if alive:
+            msg += f"；仍有 {len(alive)} 个进程未能结束"
+        try:
+            logger.info("memory process closed: %s pids=%s freed=%.1fMB", g["name"], sorted(killed_pids), freed_mb)
+        except Exception:
+            pass
+        return {"ok": True, "killed": len(killed_pids), "freed_mb": freed_mb, "message": msg}
+
     def gpu_stats(self):
         """NVIDIA 显卡实时状态（利用率/显存/功耗/温度）+ 当前显存里加载的 Ollama 模型。"""
         out = {"ok": True, "ts": time.time(), "gpu": None, "gpu_count": 0, "cpu": None, "cpu_only": False,
@@ -7965,6 +8149,10 @@ class Api:
             # 纯 CPU 推理模式：不调用 nvidia-smi，改为读取 CPU / 内存 / 风扇 / 功耗和内存中加载的 Ollama 模型
             out["cpu_only"] = True
             out["cpu"] = self._cpu_snapshot()
+            try:
+                out["mem_processes"] = self._memory_process_snapshot()
+            except Exception as e:
+                out["mem_processes"] = {"ok": False, "error": str(e), "processes": []}
             try:
                 r = self._session.get(self._url("/api/ps"), timeout=2)
                 if r.status_code == 200:

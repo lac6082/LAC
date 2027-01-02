@@ -1307,6 +1307,45 @@ body[data-theme="dark"] .diag-banner { background: #2a2415; border-color: #5a471
   .ver-compare-grid { grid-template-columns: 1fr; }
 }
 
+
+/* ---------- 纯 CPU 面板：内存中的程序 ---------- */
+.mon-proc-sub { font-weight: 400; color: var(--text-3); font-size: 11px; }
+.mon-proc-tools { display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; }
+#monProcCount { white-space: nowrap; flex: none; }
+.mon-proc-refresh {
+  border: 1px solid var(--line); background: var(--bg); color: var(--text-2);
+  border-radius: 7px; padding: 1px 7px; font-size: 10.5px; cursor: pointer; font-family: inherit;
+  white-space: nowrap; flex: none;
+}
+.mon-proc-refresh:hover { border-color: var(--accent); color: var(--accent); }
+.mon-proc-hint { font-size: 11px; color: var(--text-3); line-height: 1.55; margin: -2px 2px 0; }
+.mon-procs {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 290px; overflow-y: auto; padding-right: 2px;
+}
+.mon-proc-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 11px;
+  padding: 7px 9px; min-width: 0;
+}
+.mon-proc-main { min-width: 0; flex: 1; }
+.mon-proc-name {
+  font-size: 12px; font-weight: 600; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mon-proc-cnt { color: var(--text-3); font-weight: 400; font-size: 10.5px; }
+.mon-proc-meta { font-size: 10.5px; color: var(--text-3); line-height: 1.45; margin-top: 1px; font-variant-numeric: tabular-nums; }
+.mon-proc-meta b { color: var(--accent); font-weight: 600; }
+.mon-proc-kill {
+  flex: none; border: 1px solid #f0c9cb; background: #fff6f6; color: #c73a3f;
+  border-radius: 8px; padding: 3px 8px; font-size: 11px; line-height: 1.4;
+  cursor: pointer; font-family: inherit;
+}
+.mon-proc-kill:hover { background: #ffecec; border-color: #e89498; }
+.mon-proc-kill:disabled { opacity: .5; cursor: default; }
+body[data-theme="dark"] .mon-proc-kill { background: #3a2426; border-color: #5c2a2e; color: #ff9c9f; }
+body[data-theme="dark"] .mon-proc-kill:hover { background: #4a2b2e; }
+
 /* ---------- 分享版：GGUF 下载来源 ---------- */
 .gguf-sources {
   margin: -2px 0 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px;

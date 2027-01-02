@@ -244,6 +244,15 @@
       </div>
     </div>
 
+    <div class="mon-sec hidden" id="monMemProcSec">
+      <div class="mon-sec-head">
+        <span>内存中的程序</span>
+        <span class="mon-proc-tools"><button type="button" class="mon-proc-refresh" id="btnMemProcRefresh" title="刷新进程列表">刷新</button><span class="mon-badge" id="monProcCount">0 个</span></span>
+      </div>
+      <div class="mon-proc-hint" id="monProcHint">按占用内存从高到低排序；结束程序前请先保存文件</div>
+      <div class="mon-procs" id="monProcs"><div class="mm-empty">正在读取…</div></div>
+    </div>
+
     <div class="mon-sec">
       <div class="mon-sec-head">
         <span>趋势（近 1 分钟）</span>
