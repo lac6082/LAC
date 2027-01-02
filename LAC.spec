@@ -9,11 +9,15 @@ datas = [(str(ROOT / 'ui'), 'ui'), (str(ROOT / 'assets' / 'lhm'), 'assets' / 'lh
 binaries = []
 hiddenimports = ['webview.platforms.edgechromium', 'clr_loader', 'clr', 'pythonnet', 'PIL.ImageOps', 'psutil']
 
-for package in ('sounddevice', 'webview', 'pypdf', 'soundfile'):
-    tmp_ret = collect_all(package)
-    datas += tmp_ret[0]
-    binaries += tmp_ret[1]
-    hiddenimports += tmp_ret[2]
+for package in ('sounddevice', 'webview', 'pypdf', 'soundfile', 'rapidocr_onnxruntime', 'onnxruntime'):
+    try:
+        tmp_ret = collect_all(package)
+        datas += tmp_ret[0]
+        binaries += tmp_ret[1]
+        hiddenimports += tmp_ret[2]
+    except Exception:
+        continue
+hiddenimports += ['fitz', 'pymupdf', 'cv2', 'shapely', 'pyclipper']
 
 a = Analysis(
     [str(ROOT / 'app.py')],

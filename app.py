@@ -52,6 +52,60 @@ try:
 except Exception:  # PDF 库缺失时只是不能直接读 PDF，其他功能不受影响
     PdfReader = None
 
+# 可选 OCR：安装了 rapidocr_onnxruntime（以及 PyMuPDF 用于渲染扫描版 PDF）时自动启用图片/扫描件文字识别
+_OCR_LOCK = threading.Lock()
+_OCR_ENGINE = None
+_OCR_FAILED = False
+IMAGE_OCR_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
+
+
+def ocr_available() -> bool:
+    global _OCR_FAILED
+    if _OCR_FAILED:
+        return False
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _ocr_pil_image(img):
+    global _OCR_ENGINE, _OCR_FAILED
+    if _OCR_FAILED:
+        return ""
+    try:
+        import numpy as _np
+        with _OCR_LOCK:
+            if _OCR_ENGINE is None:
+                from rapidocr_onnxruntime import RapidOCR
+                _OCR_ENGINE = RapidOCR()
+            arr = _np.array(img.convert("RGB"))
+            res, _ = _OCR_ENGINE(arr)
+        if not res:
+            return ""
+        out = []
+        for item in res:
+            try:
+                if len(item) >= 2 and str(item[1] or "").strip():
+                    out.append(str(item[1]).strip())
+            except Exception:
+                continue
+        return "\n".join(out)
+    except Exception as e:
+        logger.warning("OCR failed, disable OCR for this run: %s", e)
+        _OCR_FAILED = True
+        return ""
+
+
+def _ocr_image_file(path: Path) -> str:
+    try:
+        with Image.open(path) as im:
+            return _ocr_pil_image(im)
+    except Exception as e:
+        logger.warning("OCR image failed %s: %s", path, e)
+        return ""
+
 try:
     import soundfile as sf  # 解码 wav / mp3 / flac / ogg 等录音，统一转成 16k 单声道 WAV 给支持音频的模型
 except Exception:  # 缺少音频解码组件时仍可用按钮导入文档/图片，只影响音频导入
@@ -104,7 +158,9 @@ DEFAULT_SETTINGS = {
     "show_thinking": True,
     "enable_thinking": True,   # 深度思考开关（前端「思考」按钮控制，仅对支持思考的模型生效）
     "web_search": True,        # 联网搜索开关（前端「联网」按钮控制）
-    "web_search_api_key": "",   # 联网搜索 API 密钥（LangSearch）；留空则使用内置 Bing + 360 联网搜索
+    "web_search_api_key": "",   # 联网搜索 API 密钥（LangSearch）；留空则使用内置 Bing + 360 联网搜索（分享版默认留空）
+    "web_freshness": "noLimit",   # 联网搜索时间筛选：noLimit/oneDay/oneWeek/oneMonth/oneYear（LangSearch 生效）
+    "web_site": "",               # 联网搜索限定站点（可选，例如 gov.cn）
     "cpu_only": False,         # 纯 CPU 推理开关（前端「纯 CPU」按钮控制；开启后模型放内存、用 CPU 计算）
     "work_mode": False,        # 工作模式开关（Agent 工具调用，前端「工作」按钮控制）
     "work_dir": "",            # 工作文件夹；留空 = 程序所在目录（本机为 D:\APP）
@@ -116,9 +172,13 @@ DEFAULT_SETTINGS = {
     "memory_mode": "hybrid",   # context=纯上下文；hybrid=上下文+历史对话库；history=纯历史对话库
     "knowledge_bases": [],     # [{id, name, path, status, doc_count, chunk_count, ...}]，由后端维护
     "active_kb_ids": [],       # 当前启用检索的外部知识库 id 列表（顶部「知识库」按钮可勾选）
+    "kb_ignore_dirs": "",      # 知识库额外忽略的文件夹名，逗号分隔
+    "kb_max_file_mb": 80,      # 知识库单个文件大小上限（MB）
+    "kb_exts": "",             # 知识库只读取这些扩展名（逗号分隔，留空=全部支持的类型）
 }
 
 WEB_SEARCH_API_URL = "https://api.langsearch.com/v1/web-search"   # LangSearch 联网搜索 API（有 Key 时优先使用）
+WEB_SEARCH_CACHE_TTL = 600   # 联网搜索结果缓存时间（秒），同一问题 10 分钟内不重复消耗额度
 
 # ---- 纯 CPU 推理 / CPU 性能监测（LibreHardwareMonitor 可选，读取不到时界面显示 --）----
 _CPU_SENSOR_LOCK = threading.Lock()
@@ -488,7 +548,7 @@ TEXT_EXTS = {
     ".tex", ".srt", ".ass", ".vtt", ".dart", ".scala", ".gradle", ".groovy", ".properties", ".env",
 }
 OFFICE_EXTS = {".docx", ".xlsx", ".pptx", ".pdf"}
-KB_SUPPORTED_EXTS = TEXT_EXTS | OFFICE_EXTS
+KB_SUPPORTED_EXTS = TEXT_EXTS | OFFICE_EXTS | IMAGE_OCR_EXTS
 KB_SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
                 "$recycle.bin", "system volume information", ".idea", ".vscode"}
 IMPORT_MAX_FILES = 8              # 一次最多导入几个文件
@@ -637,6 +697,22 @@ def _extract_pdf_text(path: Path) -> str | None:
             total += len(t)
             if total > 200000:
                 break
+        if not pages and ocr_available():
+            # 扫描版 PDF：用 PyMuPDF 把页面渲染成图片后 OCR（最多前 30 页）
+            try:
+                import fitz  # type: ignore
+                doc = fitz.open(str(path))
+                for i, page in enumerate(doc):
+                    if i >= 30:
+                        break
+                    pix = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6))
+                    with Image.open(io.BytesIO(pix.tobytes("png"))) as im:
+                        t = _ocr_pil_image(im)
+                    if t.strip():
+                        pages.append(t.strip())
+                doc.close()
+            except Exception as e:
+                logger.warning("PDF OCR failed: %s", e)
         return "\n\n".join(pages) if pages else None
     except Exception:
         return None
@@ -668,6 +744,9 @@ def extract_document_text(path: Path, limit: int = IMPORT_PER_FILE_CHARS):
         orig_len = len(text or "")
     elif ext == ".pdf":
         text = _extract_pdf_text(path)
+        orig_len = len(text or "")
+    elif ext in IMAGE_OCR_EXTS:
+        text = _ocr_image_file(path)
         orig_len = len(text or "")
     if text is None:
         return None, 0
@@ -1933,6 +2012,8 @@ class Api:
         th.start()
 
     def _kb_index_worker(self, kb_id: str):
+        """生成知识库索引：支持增量更新（只重新提取/向量化新增或修改的文件，未变化文件直接复用旧向量）。
+        可选 OCR：安装 rapidocr_onnxruntime 后自动识别图片和扫描版 PDF。"""
         try:
             kb = self._kb_find(kb_id)
             if not kb:
@@ -1941,76 +2022,167 @@ class Api:
             if not root.exists() or not root.is_dir():
                 raise RuntimeError(f"文件夹不存在或已被移动：{root}")
             self._kb_update(kb_id, status="indexing", message="正在扫描文件夹…", progress=0, error="")
+            # ---- 读取知识库自定义过滤设置 ----
+            extra_ignore = set()
+            raw_ignore = str(self._settings.get("kb_ignore_dirs") or "")
+            for part in re.split(r"[,，;；\n]+", raw_ignore):
+                part = part.strip().lower()
+                if part:
+                    extra_ignore.add(part)
+            try:
+                max_file_mb = float(self._settings.get("kb_max_file_mb") or 80)
+            except Exception:
+                max_file_mb = 80.0
+            max_file_mb = max(1.0, min(2048.0, max_file_mb))
+            max_bytes = int(max_file_mb * 1024 * 1024)
+            allowed_exts = set(KB_SUPPORTED_EXTS)
+            raw_exts = str(self._settings.get("kb_exts") or "").strip()
+            if raw_exts:
+                wanted = set()
+                for part in re.split(r"[,，;；\s]+", raw_exts):
+                    part = part.strip().lower()
+                    if part:
+                        wanted.add(part if part.startswith(".") else "." + part)
+                if wanted:
+                    allowed_exts = allowed_exts & wanted
             files = []
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = [d for d in dirnames
-                               if not d.startswith(".") and d.lower() not in KB_SKIP_DIRS]
+                               if not d.startswith(".")
+                               and d.lower() not in KB_SKIP_DIRS
+                               and d.lower() not in extra_ignore]
                 for fn in sorted(filenames):
                     p = Path(dirpath) / fn
-                    if p.suffix.lower() not in KB_SUPPORTED_EXTS:
+                    if p.suffix.lower() not in allowed_exts:
                         continue
                     try:
-                        if 0 < p.stat().st_size <= 80 * 1024 * 1024:
-                            files.append(p)
+                        st = p.stat()
+                        if 0 < st.st_size <= max_bytes:
+                            files.append((p, f"{st.st_mtime_ns}:{st.st_size}"))
                     except Exception:
                         pass
                 if len(files) >= 500:
                     break
             if not files:
-                raise RuntimeError("文件夹里没有可读取的文档（支持 TXT / MD / Office / PDF 等）")
-            chunks, doc_count, truncated_files = [], 0, 0
-            total_files = max(1, len(files))
-            for idx, f in enumerate(files):
+                raise RuntimeError("文件夹里没有可读取的文档（检查支持的文件类型、大小上限与忽略目录设置）")
+
+            # ---- 读取旧索引，准备复用未变化的文件 ----
+            KB_INDEX_DIR.mkdir(parents=True, exist_ok=True)
+            meta_path = KB_INDEX_DIR / f"{kb_id}.chunks.json"
+            vec_path = KB_INDEX_DIR / f"{kb_id}.vectors.npy"
+            old_meta = load_json(meta_path, {}) or {}
+            old_chunks = old_meta.get("chunks") if isinstance(old_meta, dict) else []
+            if not isinstance(old_chunks, list):
+                old_chunks = []
+            old_sigs = old_meta.get("file_sigs") if isinstance(old_meta, dict) else {}
+            if not isinstance(old_sigs, dict):
+                old_sigs = {}
+            old_vecs = None
+            if kb.get("has_vectors") and vec_path.exists() and len(old_chunks):
                 try:
-                    text, orig_len = extract_document_text(f, limit=KB_MAX_FILE_CHARS)
+                    cand = np.load(vec_path)
+                    if cand.shape and int(cand.shape[0]) == len(old_chunks):
+                        old_vecs = cand
                 except Exception:
-                    text, orig_len = None, 0
-                if text and text.strip():
-                    if orig_len and orig_len > len(text):
-                        truncated_files += 1
-                    doc_count += 1
-                    for ci, part in enumerate(kb_chunk_text(text)):
+                    old_vecs = None
+            old_by_file = {}
+            for ci, ch in enumerate(old_chunks):
+                if not isinstance(ch, dict):
+                    continue
+                fp = str(ch.get("file") or "")
+                if not fp:
+                    continue
+                vec = old_vecs[ci] if old_vecs is not None else None
+                old_by_file.setdefault(fp, []).append((ch, vec))
+
+            chunks, prevecs, need_embed = [], [], []
+            file_sigs, doc_count = {}, 0
+            truncated_files = ocr_skipped = reused_files = changed_files = 0
+            total_files = max(1, len(files))
+            for idx, (f, sig) in enumerate(files):
+                fp = str(f)
+                reused = False
+                old_items = old_by_file.get(fp)
+                if old_items and old_sigs.get(fp) == sig:
+                    for ch, vec in old_items:
                         if len(chunks) >= KB_MAX_CHUNKS:
                             break
-                        chunks.append({
-                            "text": part, "source": f.name, "file": str(f), "chunk_index": ci,
-                        })
+                        chunks.append(dict(ch))
+                        prevecs.append(vec)
+                        if vec is None:
+                            need_embed.append(len(chunks) - 1)
+                    if old_items:
+                        reused = True
+                        reused_files += 1
+                        doc_count += 1
+                        file_sigs[fp] = sig
+                if not reused:
+                    try:
+                        text, orig_len = extract_document_text(f, limit=KB_MAX_FILE_CHARS)
+                    except Exception:
+                        text, orig_len = None, 0
+                    if text and text.strip():
+                        changed_files += 1
+                        doc_count += 1
+                        file_sigs[fp] = sig
+                        if orig_len and orig_len > len(text):
+                            truncated_files += 1
+                        for ci, part in enumerate(kb_chunk_text(text)):
+                            if len(chunks) >= KB_MAX_CHUNKS:
+                                break
+                            chunks.append({
+                                "text": part, "source": f.name, "file": fp,
+                                "chunk_index": ci, "sig": sig,
+                            })
+                            prevecs.append(None)
+                            need_embed.append(len(chunks) - 1)
+                    elif f.suffix.lower() in IMAGE_OCR_EXTS or (f.suffix.lower() == ".pdf" and f.stat().st_size > 0):
+                        ocr_skipped += 1
                 if idx % 2 == 0 or idx == len(files) - 1:
-                    self._kb_update(kb_id, message=f"正在提取文档 {idx + 1}/{len(files)}（已切出 {len(chunks)} 块）…",
+                    self._kb_update(kb_id, message=f"正在提取文档 {idx + 1}/{len(files)}（{len(chunks)} 块，复用 {reused_files} 个未变文件）…",
                                     progress=min(30, 2 + int((idx + 1) / total_files * 28)))
                 if len(chunks) >= KB_MAX_CHUNKS:
                     break
             if not chunks:
-                raise RuntimeError("没有从文档里提取到可用文字（可能是扫描版 PDF 或空文件）")
-            truncated_files = max(0, truncated_files)
+                hint = "；检测到图片/扫描件但没有安装 OCR 组件" if ocr_skipped else ""
+                raise RuntimeError("没有从文档里提取到可用文字（可能是扫描版 PDF、图片或空文件）" + hint)
+            if ocr_skipped:
+                logger.info("KB %s: %d image/scanned files had no extractable text (OCR %s)", kb_id, ocr_skipped,
+                            "available" if ocr_available() else "missing")
+
+            # ---- 只对新增/修改/尚无向量的文本块生成向量，未变化文件复用旧向量 ----
             embed_model = self._kb_embed_model(force=True)
             vectors = None
             has_vectors = False
             embed_error = ""
+            all_vec_ok = True
             if embed_model:
-                self._kb_update(kb_id, message=f"正在生成向量 0/{len(chunks)}…", progress=32)
-                all_vecs, batch_size = [], 8
-                for i in range(0, len(chunks), batch_size):
-                    texts = [c["text"] for c in chunks[i:i + batch_size]]
-                    out = self._embed_texts(texts)
-                    if out is None:
-                        embed_error = self._kb_last_embed_error or "向量模型调用失败"
-                        all_vecs = None
-                        break
-                    all_vecs.extend(out)
-                    done = min(len(chunks), i + len(texts))
-                    if i == 0 or done == len(chunks) or (i // batch_size) % 3 == 0:
-                        self._kb_update(kb_id, message=f"正在生成向量 {done}/{len(chunks)}…",
-                                        progress=min(95, 32 + int(done / len(chunks) * 63)))
-                if all_vecs is not None and len(all_vecs) == len(chunks):
-                    vectors = np.asarray(all_vecs, dtype=np.float32)
+                if need_embed:
+                    self._kb_update(kb_id, message=f"正在生成向量 0/{len(need_embed)}（增量）…", progress=32)
+                    batch_size = 8
+                    for bi in range(0, len(need_embed), batch_size):
+                        idxs = need_embed[bi:bi + batch_size]
+                        texts = [chunks[k]["text"] for k in idxs]
+                        out = self._embed_texts(texts)
+                        if out is None or len(out) != len(idxs):
+                            embed_error = self._kb_last_embed_error or "向量模型调用失败"
+                            all_vec_ok = False
+                            break
+                        for k, v in zip(idxs, out):
+                            prevecs[k] = np.asarray(v, dtype=np.float32)
+                        done = min(len(need_embed), bi + len(texts))
+                        if bi == 0 or done == len(need_embed) or (bi // batch_size) % 3 == 0:
+                            self._kb_update(kb_id, message=f"正在生成向量 {done}/{len(need_embed)}…",
+                                            progress=min(95, 32 + int(done / max(1, len(need_embed)) * 63)))
+                if all_vec_ok and len(prevecs) == len(chunks) and all(v is not None for v in prevecs):
+                    vectors = np.asarray(prevecs, dtype=np.float32)
                     has_vectors = True
+                else:
+                    has_vectors = False
             else:
                 embed_error = "未安装向量模型"
-            KB_INDEX_DIR.mkdir(parents=True, exist_ok=True)
-            meta_path = KB_INDEX_DIR / f"{kb_id}.chunks.json"
-            vec_path = KB_INDEX_DIR / f"{kb_id}.vectors.npy"
-            save_json(meta_path, {"kb_id": kb_id, "chunks": chunks})
+
+            save_json(meta_path, {"kb_id": kb_id, "chunks": chunks, "file_sigs": file_sigs})
             if has_vectors:
                 np.save(vec_path, vectors)
             elif vec_path.exists():
@@ -2018,9 +2190,19 @@ class Api:
                     vec_path.unlink()
                 except Exception:
                     pass
-            msg = f"已生成 {len(chunks)} 个文本块（{doc_count} 个文件）"
+            if reused_files and changed_files:
+                msg = f"增量更新：新增/修改 {changed_files} 个文件，复用 {reused_files} 个未变文件，共 {len(chunks)} 个文本块"
+            elif reused_files and not changed_files:
+                msg = f"索引已是最新：复用 {reused_files} 个未变文件，共 {len(chunks)} 个文本块"
+            else:
+                msg = f"已生成 {len(chunks)} 个文本块（{doc_count} 个文件）"
             if truncated_files:
                 msg += f"，{truncated_files} 个超长文件只取了前 {KB_MAX_FILE_CHARS} 字"
+            if ocr_skipped:
+                if ocr_available():
+                    msg += f"；{ocr_skipped} 个图片/扫描件没有识别出文字"
+                else:
+                    msg += f"；{ocr_skipped} 个图片/扫描件未识别（安装 OCR 组件后重建即可识别）"
             if not has_vectors:
                 msg += "；向量模型不可用，改用关键词检索"
             now_ms = int(time.time() * 1000)
@@ -2028,7 +2210,8 @@ class Api:
                             progress=100, doc_count=doc_count, chunk_count=len(chunks),
                             has_vectors=has_vectors, updated_at=now_ms, error=("" if has_vectors else embed_error))
             self._kb_cache.pop(kb_id, None)
-            logger.info("KB index done id=%s chunks=%d docs=%d vectors=%s", kb_id, len(chunks), doc_count, has_vectors)
+            logger.info("KB index done id=%s chunks=%d docs=%d reused=%d changed=%d vectors=%s",
+                        kb_id, len(chunks), doc_count, reused_files, changed_files, has_vectors)
         except Exception as e:
             logger.exception("KB index failed id=%s", kb_id)
             self._kb_update(kb_id, status="error", message=f"生成失败：{e}", error=str(e), progress=0)
@@ -2092,6 +2275,7 @@ class Api:
                 "text": text,
                 "source": f"{kb.get('name') or '知识库'} / {src_name}",
                 "file": str(c.get("file") or ""),
+                "chunk": int(c.get("chunk_index") or 0),
                 "score": round(float(score), 3),
                 "kb_id": kb.get("id") or "",
             })
@@ -2114,8 +2298,8 @@ class Api:
                 break
         return out
 
-    def _history_search(self, query: str, query_vec=None, top_k: int = HISTORY_TOP_K, conv_id: str = ""):
-        """只检索当前对话内（当前提问消息除外）的历史消息作为知识库；不同对话之间互不串用。"""
+    def _history_search(self, query: str, query_vec=None, top_k: int = HISTORY_TOP_K, conv_id: str = "", allow_cross: bool = False):
+        """默认只检索当前对话内（当前提问消息除外）的历史消息；allow_cross=True 时才允许跨对话检索。"""
         convs = list(self._conversations or [])
         conv_id = str(conv_id or "").strip()
         if not conv_id:
@@ -2140,7 +2324,7 @@ class Api:
         for conv in convs:
             if not isinstance(conv, dict):
                 continue
-            if str(conv.get("id") or "") != conv_id:
+            if (not allow_cross) and str(conv.get("id") or "") != conv_id:
                 continue
             title = str(conv.get("title") or "新对话")
             msgs = conv.get("messages") or []
@@ -2242,7 +2426,13 @@ class Api:
             lines.append(f"## {layer.get('label') or '知识库'}")
             for i, h in enumerate(hits, 1):
                 snippet = re.sub(r"\s+", " ", str(h.get("text") or "")).strip()[:420]
-                lines.append(f"[{layer.get('key')}-{i}] 来源：{h.get('source') or '知识库'}\n内容：{snippet}")
+                loc = ""
+                if h.get("file"):
+                    loc = f"（文件：{h.get('file')}"
+                    if h.get("chunk") is not None:
+                        loc += f" · 第 {int(h.get('chunk') or 0) + 1} 段"
+                    loc += "）"
+                lines.append(f"[{layer.get('key')}-{i}] 来源：{h.get('source') or '知识库'}{loc}\n内容：{snippet}")
         if not lines:
             return ""
         return ("以下是从本机知识库按固定顺序检索得到的参考资料（历史对话库 → 外部知识库 的所有可用层都已检索一遍，"
@@ -3679,10 +3869,13 @@ class Api:
         key = str(self._settings.get("web_search_api_key") or "").strip()
         if not key:
             return []
+        freshness = str(self._settings.get("web_freshness") or "noLimit").strip()
+        if freshness not in ("noLimit", "oneDay", "oneWeek", "oneMonth", "oneYear"):
+            freshness = "noLimit"
         body = {
             "query": query,
             "count": max(1, min(int(count or 6), 10)),
-            "freshness": "noLimit",
+            "freshness": freshness,
             "contents": {"text": {"maxCharacters": 1200}},
         }
         r = self._session.post(
@@ -3745,12 +3938,65 @@ class Api:
         queries = [str(q).strip() for q in (queries or []) if str(q or "").strip()]
         if not queries:
             raise RuntimeError("没有可用的搜索关键词")
+        freshness = str(self._settings.get("web_freshness") or "noLimit").strip()
+        if freshness not in ("noLimit", "oneDay", "oneWeek", "oneMonth", "oneYear"):
+            freshness = "noLimit"
+        site = re.sub(r"[^a-z0-9.\-]", "", str(self._settings.get("web_site") or "").strip().lower()
+                      .replace("https://", "").replace("http://", "").split("/")[0])
+        if site.startswith("www."):
+            site = site[4:]
+        search_queries = list(queries) if not site else [f"{q} site:{site}" for q in queries]
+        def _site_ok(r):
+            if not site:
+                return True
+            try:
+                host = urllib.parse.urlparse(str(r.get("url") or "")).hostname or ""
+            except Exception:
+                host = ""
+            host = host.lower()
+            return host == site or host.endswith("." + site)
+        def _finish(results, engine, fallback=""):
+            note = ""
+            if freshness != "noLimit" and engine != "LangSearch":
+                note = "内置联网搜索不支持时间筛选，时间筛选仅在填写 LangSearch API Key 时生效"
+            meta = {"engine": engine, "fallback": fallback, "cached": False, "freshness": freshness,
+                    "site": site, "note": note}
+            self._last_web_search_meta = dict(meta)
+            for r in results:
+                r["_engine"] = engine
+            cache = getattr(self, "_web_cache", None)
+            if cache is None:
+                cache = {}
+                self._web_cache = cache
+            now_ts = time.time()
+            for k in list(cache.keys()):
+                if now_ts - cache[k][0] > WEB_SEARCH_CACHE_TTL:
+                    cache.pop(k, None)
+            cache[cache_key] = (now_ts, [dict(r) for r in results], dict(meta))
+            return results
+        cache_key = hashlib.sha1(json.dumps(
+            {"q": queries, "f": freshness, "s": site}, ensure_ascii=False, sort_keys=True
+        ).encode("utf-8")).hexdigest()
+        cache = getattr(self, "_web_cache", None) or {}
+        cached_hit = cache.get(cache_key)
+        if cached_hit and (time.time() - cached_hit[0]) <= WEB_SEARCH_CACHE_TTL:
+            meta = dict(cached_hit[2] or {})
+            meta["cached"] = True
+            self._last_web_search_meta = meta
+            results = [dict(r) for r in cached_hit[1]]
+            for r in results:
+                r["_engine"] = meta.get("engine") or r.get("_engine", "")
+            logger.info("web search cache hit: q=%r engine=%s", queries, meta.get("engine"))
+            return results
         api_key = str(self._settings.get("web_search_api_key") or "").strip()
+        api_fail_reason = ""
         if api_key:
             try:
-                api_raw = self._search_langsearch_merged(queries, 6)
+                api_raw = self._search_langsearch_merged(search_queries, 6)
+                if api_raw and site:
+                    api_raw = [r for r in api_raw if _site_ok(r)]
                 if api_raw:
-                    all_queries = list(queries)
+                    all_queries = list(search_queries)
                     ranked_api = rank_search_results(all_queries, api_raw)
                     top_api = ranked_api[0].get("score") or 0.0
                     if top_api >= SEARCH_MIN_RELEVANT:
@@ -3762,16 +4008,26 @@ class Api:
                     api_results = (good_api or ranked_api[:1])[:max_results]
                     if api_results:
                         logger.info("web search api: q=%r top=%.1f kept=%d", all_queries, top_api, len(api_results))
-                        return api_results
+                        return _finish(api_results, "LangSearch")
+                    api_fail_reason = "LangSearch 返回 0 条可用结果"
                     logger.info("web search api returned no usable results, falling back to built-in")
                 else:
+                    api_fail_reason = ("限定站点 %s 没有 LangSearch 结果" % site) if site else "LangSearch 返回 0 条结果"
                     logger.info("web search api returned 0 results, falling back to built-in")
             except Exception as e:
+                api_fail_reason = f"LangSearch 调用失败：{str(e)[:120]}"
                 logger.warning("web search api failed, falling back to built-in: %s", e)
-        merged = self._search_and_merge(queries)
+        merged = self._search_and_merge(search_queries)
+        if site:
+            merged = [r for r in merged if _site_ok(r)]
         if not merged:
-            raise RuntimeError("搜索引擎没有返回结果")
-        all_queries = list(queries)
+            self._last_web_search_meta = {"engine": "内置 Bing + 360", "fallback": api_fail_reason,
+                                          "cached": False, "freshness": freshness, "site": site,
+                                          "note": "内置联网搜索不支持时间筛选" if freshness != "noLimit" else ""}
+            if site:
+                raise RuntimeError(f"在限定站点 {site} 没有搜索到结果")
+            raise RuntimeError("搜索引擎没有返回结果" + (f"（{api_fail_reason}）" if api_fail_reason else ""))
+        all_queries = list(search_queries)
         ranked = rank_search_results(all_queries, merged)
         self._fetch_top_pages(ranked, 4)
         ranked = rank_search_results(all_queries, merged)
@@ -3784,7 +4040,10 @@ class Api:
                 if a and a.lower() != q.lower() and all(a.lower() != x.lower() for x in all_queries + alt):
                     alt.append(a)
             if alt:
-                more = self._search_and_merge(alt)
+                alt_q = alt if not site else [f"{a} site:{site}" for a in alt]
+                more = self._search_and_merge(alt_q)
+                if site:
+                    more = [r for r in more if _site_ok(r)]
                 seen_u = {normalize_result_url(r["url"]) for r in merged}
                 seen_t = {re.sub(r"[\s\W_]+", "", (r.get("title") or "").lower())[:30] for r in merged}
                 add = []
@@ -3799,20 +4058,23 @@ class Api:
                     add.append(r)
                 if add:
                     merged.extend(add)
-                    all_queries += alt
+                    all_queries += alt_q
                     ranked = rank_search_results(all_queries, merged)
                     self._fetch_top_pages(ranked, 4)
                     ranked = rank_search_results(all_queries, merged)
                     top_score = ranked[0].get("score") or 0.0
-                    logger.info("web search retry with simplified q=%r -> top score %.1f", alt, top_score)
+                    logger.info("web search retry with simplified q=%r -> top score %.1f", alt_q, top_score)
         if top_score < SEARCH_MIN_RELEVANT:
             logger.info("web search: no relevant results (top score %.1f) q=%r", top_score, queries)
+            self._last_web_search_meta = {"engine": "内置 Bing + 360", "fallback": api_fail_reason,
+                                          "cached": False, "freshness": freshness, "site": site,
+                                          "note": "内置联网搜索不支持时间筛选" if freshness != "noLimit" else ""}
             return []
         cutoff = max(SEARCH_MIN_RELEVANT, top_score * 0.45)
         good = [r for r in ranked if (r.get("score") or 0) >= cutoff]
         results = (good or ranked[:1])[:max_results]
         logger.info("web search: q=%r top=%.1f kept=%d", all_queries, top_score, len(results))
-        return results
+        return _finish(results, "内置 Bing + 360", api_fail_reason)
 
     @staticmethod
     def _build_web_context(queries, results: list) -> str:
@@ -4538,7 +4800,7 @@ class Api:
                      if m.get("role") == "user" and str(m.get("content") or "").strip()]
         raw_user = str(user_msgs[-1]["content"]).strip() if user_msgs else ""
         # 只是"看看我导入的图片/文件"这种附件默认指令：不做知识库/联网检索，别把默认指令拿去搜
-        skip_retrieval = (not raw_user) or (raw_user in AUTO_ATTACH_PROMPTS)
+        skip_retrieval = (not raw_user) or (raw_user in AUTO_ATTACH_PROMPTS) or bool(payload.get("skip_retrieval"))
         # 外接 API 模型：本地知识库/历史对话知识库/记忆模式/回答评价都不参与，上下文只按本地对话窗口保存和发送
         is_api_model = (api_prov is not None) or str(model or "").startswith("api|")
 
@@ -4589,19 +4851,28 @@ class Api:
             # ---- 第一层：历史对话知识库（混合模式 / 纯历史知识库模式）----
             kb_layers = []
             if history_needed:
-                js_call(win, "__chatEvent", {"type": "kb_status", "status": "正在检索历史对话知识库…"})
-                try:
-                    hits = self._history_search(raw_user, query_vec, top_k=HISTORY_TOP_K, conv_id=conv_id)
-                    layer = {"key": "history", "label": "历史对话知识库", "hits": hits,
-                             "count": len(hits), "status": "found" if hits else "empty"}
-                except Exception as e:
-                    logger.warning("history KB search failed: %s", e)
-                    layer = {"key": "history", "label": "历史对话知识库", "hits": [],
-                             "count": 0, "status": "error", "message": str(e)}
-                kb_layers.append(layer)
-                js_call(win, "__chatEvent", {"type": "kb_layer", "layer": layer})
-                if self._chat_stop.is_set():
-                    return None
+                if payload.get("skip_history"):
+                    layer = {"key": "history", "label": "历史对话知识库", "hits": [], "count": 0,
+                             "status": "skipped", "message": "本轮已在对话设置中关闭历史对话检索"}
+                    kb_layers.append(layer)
+                    js_call(win, "__chatEvent", {"type": "kb_layer", "layer": layer})
+                else:
+                    allow_cross = bool(payload.get("history_cross"))
+                    cross_txt = "（允许跨对话）" if allow_cross else "（仅当前对话）"
+                    js_call(win, "__chatEvent", {"type": "kb_status", "status": f"正在检索历史对话知识库{cross_txt}…"})
+                    try:
+                        hits = self._history_search(raw_user, query_vec, top_k=HISTORY_TOP_K, conv_id=conv_id, allow_cross=allow_cross)
+                        layer = {"key": "history", "label": "历史对话知识库", "hits": hits,
+                                 "count": len(hits), "status": "found" if hits else "empty",
+                                 "message": ("范围：全部历史对话" if allow_cross else "范围：仅当前对话")}
+                    except Exception as e:
+                        logger.warning("history KB search failed: %s", e)
+                        layer = {"key": "history", "label": "历史对话知识库", "hits": [],
+                                 "count": 0, "status": "error", "message": str(e)}
+                    kb_layers.append(layer)
+                    js_call(win, "__chatEvent", {"type": "kb_layer", "layer": layer})
+                    if self._chat_stop.is_set():
+                        return None
 
             # ---- 第二层：外部知识库（勾选了多个就逐个全部检索，不因前面命中而跳过）----
             for kb in active_kbs:
@@ -4660,14 +4931,17 @@ class Api:
                                     [q[:40] for q in queries], len(results))
                         if self._chat_stop.is_set():
                             return None
+                        meta = dict(getattr(self, "_last_web_search_meta", {}) or {})
                         if not results:
                             # 搜索引擎给的结果和问题对不上（相关性没过门槛）→ 不注入任何资料，如实告诉用户
                             js_call(win, "__chatEvent", {"type": "search_empty", "queries": queries,
-                                                         "status": "没有搜到与这个问题相关的资料，已改用模型自身知识回答"})
+                                                         "status": "没有搜到与这个问题相关的资料，已改用模型自身知识回答",
+                                                         **meta})
                         else:
                             js_call(win, "__chatEvent", {"type": "search_results", "queries": queries, "results": [
-                                {"title": r["title"], "url": r["url"], "snippet": r["snippet"][:200]} for r in results
-                            ]})
+                                {"title": r["title"], "url": r["url"], "snippet": r["snippet"][:200],
+                                 "engine": r.get("_engine") or meta.get("engine") or ""} for r in results
+                            ], **meta})
                             messages.append({"role": "system", "content": self._build_web_context(queries, results)})
                 except Exception as e:
                     logger.warning("web search failed: %s", e)
@@ -4693,6 +4967,9 @@ class Api:
                  if m.get("role") == "user" else m)
                 for m in raw_msgs
             ]
+        extra_instruction = str(payload.get("extra_instruction") or "").strip()
+        if extra_instruction:
+            raw_msgs = list(raw_msgs) + [{"role": "user", "content": extra_instruction}]
         messages.extend(raw_msgs)
         return merge_system_messages(messages)
 
@@ -4778,6 +5055,36 @@ class Api:
         logger.info("chat stop requested")
         return {"ok": True}
 
+    @staticmethod
+    def _shrink_messages_for_context(messages, keep_images=1):
+        """上下文超限/卡死重试用：保留系统资料 + 最新一条用户消息，并去掉旧历史图片，只留最近 keep_images 张。"""
+        try:
+            sys_msgs = [m for m in (messages or []) if isinstance(m, dict) and m.get("role") == "system"]
+            users = [m for m in (messages or []) if isinstance(m, dict) and m.get("role") == "user"]
+            if not users:
+                return list(messages or [])
+            last = dict(users[-1])
+            imgs = list(last.get("images") or [])
+            if imgs:
+                if keep_images is not None and keep_images <= 0:
+                    last.pop("images", None)
+                elif len(imgs) > int(keep_images or 0):
+                    last["images"] = imgs[-int(keep_images):]
+            # 文本过长时截断到 12000 字，避免最新一条本身就把上下文撑爆
+            c = last.get("content")
+            if isinstance(c, str) and len(c) > 12000:
+                last["content"] = c[:12000] + "\n…（内容过长已截断，仅保留前半部分）"
+            return sys_msgs + [last]
+        except Exception:
+            return list(messages or [])
+
+    @staticmethod
+    def _is_context_error_text(text: str) -> bool:
+        t = str(text or "").lower()
+        return any(k in t for k in (
+            "exceeds the available context size", "context length", "context size",
+            "context window", "maximum context", "n_ctx", "too many tokens",
+        ))
     def _chat_worker(self, payload, model):
         win = self._window
         # ---- 路由：api|<provider>|<远程模型> 走 One API / 第三方 API，否则走本机 Ollama ----
@@ -4801,6 +5108,7 @@ class Api:
         messages = self._build_chat_messages(win, payload, model, None)
         if messages is None:
             return
+        base_messages = [m for m in messages if isinstance(m, dict)]
         body = {
             "model": model,
             "messages": messages,
@@ -4849,84 +5157,168 @@ class Api:
                 return
         t_first = None
         stats = {}
-        first_line = False
         retried_no_think = False
+        retried_empty = False
+        ctx_retries = 0
+        timeout_retries = 0
+        cpu_only = bool(self._settings.get("cpu_only"))
+        # 无首字/卡死看门狗：显卡模式 120 秒、CPU 模式 300 秒没有任何输出即判定卡死并自动重试
+        read_timeout = 300 if cpu_only else 120
         try:
             while True:
                 first_line = False
                 got_content = False
+                got_any_stream = False
                 done_reason = ""
-                with self._chat_post(self._url("/api/chat"), json=body, timeout=(8, 600)) as r:
-                    if r.status_code != 200:
-                        self._load_track_done(model, False)
-                        try:
-                            detail = r.json().get("error", r.text[:300])
-                        except Exception:
-                            detail = r.text[:300]
-                        js_call(win, "__chatEvent", {"type": "error", "error": f"Ollama 返回 {r.status_code}: {detail}"})
+                retry_continue = False
+                try:
+                    with self._chat_post(self._url("/api/chat"), json=body, timeout=(8, read_timeout)) as r:
+                        if r.status_code != 200:
+                            self._load_track_done(model, False)
+                            try:
+                                detail = str(r.json().get("error", r.text[:400]))
+                            except Exception:
+                                detail = r.text[:400]
+                            if self._is_context_error_text(detail) and ctx_retries < 2:
+                                ctx_retries += 1
+                                req_tok = avail_tok = 0
+                                mm = re.search(r"request \((\d+) tokens\).*?\((\d+) tokens\)", detail)
+                                if mm:
+                                    req_tok, avail_tok = int(mm.group(1)), int(mm.group(2))
+                                cur_ctx = int(body["options"].get("num_ctx") or 0)
+                                new_ctx = max(cur_ctx * 2 if cur_ctx else 0, 4096,
+                                              8192 if ctx_retries == 1 else 16384,
+                                              (req_tok + 2048) if req_tok else 0)
+                                new_ctx = min(new_ctx, 32768)
+                                body["options"]["num_ctx"] = new_ctx
+                                if ctx_retries >= 2:
+                                    body["messages"] = self._shrink_messages_for_context(base_messages, keep_images=1)
+                                    body["think"] = False
+                                logger.warning("context error (req=%s avail=%s), retry #%d with num_ctx=%d",
+                                               req_tok or "?", avail_tok or "?", ctx_retries, new_ctx)
+                                js_call(win, "__chatEvent", {
+                                    "type": "notice",
+                                    "content": (f"检测到上下文不足（请求约 {req_tok} tokens，当前仅 {avail_tok or cur_ctx} tokens），"
+                                                f"已自动调整到 {new_ctx} tokens 并重试" + ("，同时缩短历史上下文" if ctx_retries >= 2 else "") + "…")
+                                })
+                                body["messages"] = body.get("messages") or base_messages
+                                retry_continue = True
+                            else:
+                                js_call(win, "__chatEvent", {"type": "error", "error": f"Ollama 返回 {r.status_code}: {detail}"})
+                                return
+                        else:
+                            for line in r.iter_lines(decode_unicode=False):
+                                if not first_line:
+                                    first_line = True
+                                    self._load_track_done(model, True)
+                                if self._chat_stop.is_set():
+                                    break
+                                if not line:
+                                    continue
+                                try:
+                                    j = json.loads(line.decode("utf-8", "ignore"))
+                                except Exception:
+                                    continue
+                                if "error" in j:
+                                    err_txt = str(j["error"])
+                                    if self._is_context_error_text(err_txt) and ctx_retries < 2:
+                                        ctx_retries += 1
+                                        cur_ctx = int(body["options"].get("num_ctx") or 0)
+                                        new_ctx = min(32768, max(cur_ctx * 2 if cur_ctx else 0, 8192 if ctx_retries == 1 else 16384))
+                                        body["options"]["num_ctx"] = new_ctx
+                                        if ctx_retries >= 2:
+                                            body["messages"] = self._shrink_messages_for_context(base_messages, keep_images=1)
+                                            body["think"] = False
+                                        js_call(win, "__chatEvent", {
+                                            "type": "notice",
+                                            "content": f"检测到上下文不足，已自动调整到 {new_ctx} tokens 并重试…"
+                                        })
+                                        retry_continue = True
+                                        break
+                                    js_call(win, "__chatEvent", {"type": "error", "error": err_txt})
+                                    return
+                                got_any_stream = True
+                                msg = j.get("message") or {}
+                                thinking = msg.get("thinking") or ""
+                                content = msg.get("content") or ""
+                                if thinking:
+                                    if t_first is None:
+                                        t_first = time.time()
+                                    js_call(win, "__chatEvent", {"type": "thinking", "content": thinking})
+                                if content:
+                                    got_content = True
+                                    if t_first is None:
+                                        t_first = time.time()
+                                    js_call(win, "__chatEvent", {"type": "delta", "content": content})
+                                if j.get("done"):
+                                    done_reason = str(j.get("done_reason") or "")
+                                    stats = {
+                                        "eval_count": j.get("eval_count"),
+                                        "eval_duration": j.get("eval_duration"),
+                                        "prompt_eval_count": j.get("prompt_eval_count"),
+                                        "total_duration": j.get("total_duration"),
+                                    }
+                                    break
+                except requests.exceptions.ReadTimeout:
+                    if self._chat_stop.is_set():
+                        js_call(win, "__chatEvent", {"type": "done", "stopped": True, "stats": stats})
                         return
-                    for line in r.iter_lines(decode_unicode=False):
-                        if not first_line:
-                            first_line = True
-                            self._load_track_done(model, True)
-                        if self._chat_stop.is_set():
-                            break
-                        if not line:
-                            continue
-                        try:
-                            j = json.loads(line.decode("utf-8", "ignore"))
-                        except Exception:
-                            continue
-                        if "error" in j:
-                            js_call(win, "__chatEvent", {"type": "error", "error": str(j["error"])})
-                            return
-                        msg = j.get("message") or {}
-                        thinking = msg.get("thinking") or ""
-                        content = msg.get("content") or ""
-                        if thinking:
-                            if t_first is None:
-                                t_first = time.time()
-                            js_call(win, "__chatEvent", {"type": "thinking", "content": thinking})
-                        if content:
-                            got_content = True
-                            if t_first is None:
-                                t_first = time.time()
-                            js_call(win, "__chatEvent", {"type": "delta", "content": content})
-                        if j.get("done"):
-                            done_reason = str(j.get("done_reason") or "")
-                            stats = {
-                                "eval_count": j.get("eval_count"),
-                                "eval_duration": j.get("eval_duration"),
-                                "prompt_eval_count": j.get("prompt_eval_count"),
-                                "total_duration": j.get("total_duration"),
-                            }
-                            break
-                stopped = self._chat_stop.is_set()
-                # 思考模型有时把整个输出预算都花在思考上（上下文占满，content 为空）→ 自动关闭思考重试一次，保证给出正文
-                if (not stopped and not got_content and body.get("think") is True
-                        and not retried_no_think):
-                    retried_no_think = True
-                    logger.warning(
-                        "model returned no content (done_reason=%s eval_count=%s); retrying with think=false",
-                        done_reason, stats.get("eval_count"),
-                    )
-                    body["think"] = False
-                    js_call(win, "__chatEvent", {"type": "reset"})
+                    if (not got_any_stream) and timeout_retries < 1:
+                        timeout_retries += 1
+                        body["messages"] = self._shrink_messages_for_context(base_messages, keep_images=1)
+                        body["think"] = False
+                        body["options"]["num_ctx"] = min(32768, max(int(body["options"].get("num_ctx") or 0), 8192))
+                        logger.warning("chat watchdog timeout before first token (%ss), retry with shorter context/think=false",
+                                       read_timeout)
+                        js_call(win, "__chatEvent", {"type": "reset"})
+                        js_call(win, "__chatEvent", {
+                            "type": "notice",
+                            "content": f"模型 {read_timeout} 秒内没有任何输出，已自动缩短上下文并关闭思考重试一次…"
+                        })
+                        retry_continue = True
+                    else:
+                        js_call(win, "__chatEvent", {
+                            "type": "error",
+                            "error": ("模型响应超时" if got_any_stream else
+                                      f"模型 {read_timeout} 秒内没有返回内容，可能上下文过长或显存不足；可在对话设置缩短上下文、关闭思考或换更小模型后重试")
+                        })
+                        return
+                except requests.exceptions.ConnectionError:
+                    if self._chat_stop.is_set():
+                        js_call(win, "__chatEvent", {"type": "done", "stopped": True, "stats": stats})
+                    else:
+                        js_call(win, "__chatEvent", {"type": "error", "error": "无法连接 Ollama，请确认 Ollama 正在运行"})
+                    return
+                if retry_continue:
                     continue
+                stopped = self._chat_stop.is_set()
+                if not stopped and not got_content:
+                    # 1) 思考模型把预算全花在思考上 → 关闭思考重试一次
+                    if body.get("think") is True and not retried_no_think:
+                        retried_no_think = True
+                        logger.warning(
+                            "model returned no content (done_reason=%s eval_count=%s); retrying with think=false",
+                            done_reason, stats.get("eval_count"),
+                        )
+                        body["think"] = False
+                        js_call(win, "__chatEvent", {"type": "reset"})
+                        js_call(win, "__chatEvent", {"type": "notice", "content": "模型只输出思考过程、没有正文，已自动关闭思考并缩短上下文重试一次…"})
+                        body["messages"] = self._shrink_messages_for_context(base_messages, keep_images=1)
+                        body["options"]["num_ctx"] = min(32768, max(int(body["options"].get("num_ctx") or 0), 8192))
+                        continue
+                    # 2) 仍无正文（例如上下文被思考占满或模型空输出）→ 缩短上下文再试一次
+                    if not retried_empty:
+                        retried_empty = True
+                        body["think"] = False
+                        body["messages"] = self._shrink_messages_for_context(base_messages, keep_images=0)
+                        body["options"]["num_ctx"] = max(int(body["options"].get("num_ctx") or 0), 4096)
+                        js_call(win, "__chatEvent", {"type": "reset"})
+                        js_call(win, "__chatEvent", {"type": "notice", "content": "模型没有返回正文，已自动精简历史上下文后重试一次…"})
+                        continue
+                js_call(win, "__chatEvent", {"type": "done", "stopped": stopped, "stats": stats})
                 break
-            js_call(win, "__chatEvent", {"type": "done", "stopped": stopped, "stats": stats})
             # 大对话模型加载时 Ollama 会把语音模型挤出去 → 回答结束后把 0.6B 语音模型自动载回并重新常驻
             threading.Thread(target=self._ensure_asr_resident, daemon=True).start()
-        except requests.exceptions.ReadTimeout:
-            if self._chat_stop.is_set():
-                js_call(win, "__chatEvent", {"type": "done", "stopped": True, "stats": stats})
-            else:
-                js_call(win, "__chatEvent", {"type": "error", "error": "模型响应超时"})
-        except requests.exceptions.ConnectionError:
-            if self._chat_stop.is_set():
-                js_call(win, "__chatEvent", {"type": "done", "stopped": True, "stats": stats})
-            else:
-                js_call(win, "__chatEvent", {"type": "error", "error": "无法连接 Ollama，请确认 Ollama 正在运行"})
         except Exception as e:
             if self._chat_stop.is_set():
                 js_call(win, "__chatEvent", {"type": "done", "stopped": True, "stats": stats})
@@ -6053,12 +6445,245 @@ class Api:
                 "fan": sensors.get("fan"),
                 "fan_percent": sensors.get("fan_percent"),
                 "sensor_ok": any(sensors.get(k) is not None for k in ("power", "temp", "fan", "fan_percent")),
+                "is_admin": self._is_admin_flag(),
             }
         except Exception as e:
             return {"name": "CPU", "cores": 0, "threads": 0, "util": 0, "mem_total_mb": 0, "mem_used_mb": 0,
-                    "mem_percent": 0, "power": None, "power_estimated": False, "power_limit": 125.0,
-                    "temp": None, "fan": None, "fan_percent": None, "sensor_ok": False, "error": str(e)}
+                    "mem_percent": 0, "power": None, "power_limit": 125.0, "temp": None, "fan": None,
+                    "fan_percent": None, "power_estimated": False, "sensor_ok": False,
+                    "is_admin": self._is_admin_flag(), "error": str(e)}
 
+    @staticmethod
+    def _is_admin_flag() -> bool:
+        try:
+            if os.name == "nt":
+                import ctypes
+                return bool(ctypes.windll.shell32.IsUserAnAdmin())
+            return hasattr(os, "geteuid") and os.geteuid() == 0
+        except Exception:
+            return False
+
+    def restart_as_admin(self):
+        """以管理员身份重新启动 LAC（用于读取 CPU 风扇 / 温度 / 功耗传感器）。"""
+        if os.name != "nt":
+            return {"ok": False, "error": "仅 Windows 支持管理员重启"}
+        if self._is_admin_flag():
+            return {"ok": True, "already": True}
+        try:
+            self._persist_settings(self._settings)
+            save_json(CHATS_FILE, self._conversations)
+        except Exception:
+            logger.exception("persist before admin restart failed")
+        try:
+            import ctypes
+            exe = sys.executable
+            if getattr(sys, "frozen", False):
+                params = subprocess.list2cmdline(sys.argv[1:])
+            else:
+                params = subprocess.list2cmdline([str(Path(__file__).resolve())] + sys.argv[1:])
+            cwd = str(_program_dir())
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, cwd, 1)
+            if rc <= 32:
+                return {"ok": False, "error": "未获得管理员权限（UAC 弹窗被取消或系统拒绝）"}
+            def _exit_soon():
+                time.sleep(1.2)
+                try:
+                    if getattr(self, "_window", None) is not None:
+                        self._window.destroy()
+                except Exception:
+                    pass
+                os._exit(0)
+            threading.Timer(0.6, _exit_soon, daemon=True).start()
+            return {"ok": True, "launched": True}
+        except Exception as e:
+            logger.exception("restart_as_admin failed")
+            return {"ok": False, "error": str(e)}
+
+    def _save_text_dialog(self, default_name: str, content: str):
+        """弹出系统「另存为」对话框保存文本；用户取消返回 canceled。"""
+        path = None
+        try:
+            win = self._window
+            if win is not None:
+                fd = getattr(webview, "FileDialog", None)
+                dialog_type = getattr(fd, "SAVE", None) if fd is not None else None
+                if dialog_type is None:
+                    dialog_type = getattr(webview, "SAVE_DIALOG", 30)
+                res = win.create_file_dialog(dialog_type, save_filename=default_name)
+                if isinstance(res, (list, tuple)):
+                    path = str(res[0]) if res else None
+                elif isinstance(res, str):
+                    path = res
+        except Exception as e:
+            logger.warning("save dialog failed: %s", e)
+            return {"ok": False, "error": f"打开保存对话框失败：{e}"}
+        if not path:
+            return {"ok": False, "canceled": True}
+        try:
+            out = Path(path)
+            if out.suffix == "" and default_name:
+                out = out.with_suffix(Path(default_name).suffix)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(str(content or ""), encoding="utf-8")
+            return {"ok": True, "path": str(out)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def save_text_as(self, filename: str, content: str):
+        name = re.sub(r'[\\/:*?"<>|]+', "_", str(filename or "LAC-导出.txt")).strip() or "LAC-导出.txt"
+        return self._save_text_dialog(name, content)
+
+    def save_code_file(self, content: str, lang: str = ""):
+        ext_map = {"python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts",
+                   "html": "html", "css": "css", "json": "json", "markdown": "md", "md": "md",
+                   "powershell": "ps1", "ps1": "ps1", "bash": "sh", "shell": "sh", "sql": "sql",
+                   "java": "java", "c": "c", "cpp": "cpp", "c++": "cpp", "csharp": "cs", "go": "go",
+                   "rust": "rs", "yaml": "yml", "yml": "yml", "xml": "xml", "ini": "ini", "bat": "bat",
+                   "cmd": "bat", "vb": "vb", "lua": "lua", "php": "php", "ruby": "rb", "r": "r"}
+        ext = ext_map.get(str(lang or "").strip().lower(), "txt")
+        name = f"LAC-code-{time.strftime('%Y%m%d-%H%M%S')}.{ext}"
+        return self._save_text_dialog(name, content)
+
+    def export_conversation(self, conv_id: str, fmt: str = "md"):
+        """把指定对话导出为 Markdown 或 TXT（弹出另存为对话框）。"""
+        conv = None
+        for c in (self._conversations or []):
+            if isinstance(c, dict) and str(c.get("id") or "") == str(conv_id or ""):
+                conv = c
+                break
+        if conv is None:
+            return {"ok": False, "error": "找不到该对话（可能尚未保存）"}
+        fmt = "txt" if str(fmt or "").lower() == "txt" else "md"
+        title = str(conv.get("title") or "新对话")
+        msgs = conv.get("messages") or []
+        lines = []
+        if fmt == "md":
+            lines.append(f"# {title}\n")
+            lines.append(f"> 导出时间：{time.strftime('%Y-%m-%d %H:%M')}\n")
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                role = m.get("role")
+                if role == "user":
+                    lines.append("## 我\n")
+                    lines.append(str(m.get("content") or "").strip() + "\n")
+                elif role == "assistant":
+                    model_name = str(m.get("model") or "助手")
+                    lines.append(f"## 助手（{model_name}）\n")
+                    lines.append(str(m.get("content") or "").strip() + "\n")
+                if m.get("error"):
+                    lines.append(f"> ⚠ {m.get('error')}\n")
+        else:
+            lines.append(title)
+            lines.append("=" * min(40, max(8, len(title) * 2)))
+            lines.append(f"导出时间：{time.strftime('%Y-%m-%d %H:%M')}\n")
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                role = m.get("role")
+                if role == "user":
+                    lines.append("[我]")
+                    lines.append(str(m.get("content") or "").strip())
+                    lines.append("")
+                elif role == "assistant":
+                    lines.append("[助手]")
+                    lines.append(str(m.get("content") or "").strip())
+                    if m.get("error"):
+                        lines.append(f"[错误] {m.get('error')}")
+                    lines.append("")
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", title).strip()[:40] or "对话"
+        return self._save_text_dialog(f"LAC-{safe_title}.{fmt}", "\n".join(lines))
+
+    @staticmethod
+    def _clean_model_name(name: str) -> str:
+        return str(name or "").strip()
+
+    def unload_models(self):
+        """释放当前加载在显存/内存里的对话模型（保留常驻语音模型与向量模型）。"""
+        unloaded, errors = [], []
+        try:
+            r = self._session.get(self._url("/api/ps"), timeout=8)
+            models = (r.json() or {}).get("models") or []
+        except Exception as e:
+            return {"ok": False, "error": f"读取已加载模型失败：{e}", "unloaded": []}
+        for m in models:
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if not name:
+                continue
+            low = name.lower()
+            if "asr" in low or "embed" in low:
+                continue
+            try:
+                rr = self._session.post(self._url("/api/generate"),
+                                        json={"model": name, "keep_alive": 0, "prompt": ""}, timeout=(5, 30))
+                if rr.status_code == 200:
+                    unloaded.append(name)
+                else:
+                    errors.append(f"{name}: HTTP {rr.status_code}")
+            except Exception as e:
+                errors.append(f"{name}: {e}")
+        return {"ok": True, "unloaded": unloaded, "errors": errors}
+
+    def delete_model(self, name: str):
+        """删除本机 Ollama 模型文件（有保护：不能删除当前对话模型、语音模型、向量模型）。"""
+        name = self._clean_model_name(name)
+        if not name or name.startswith("api|"):
+            return {"ok": False, "error": "只能删除本机 Ollama 模型"}
+        low = name.lower()
+        if "asr" in low:
+            return {"ok": False, "error": "语音识别模型是常驻模型，不支持在这里删除"}
+        if "embedding" in low or "embed" in low:
+            return {"ok": False, "error": "向量模型用于知识库检索，不支持在这里删除"}
+        if name == str(self._settings.get("chat_model") or ""):
+            return {"ok": False, "error": "当前正在使用的对话模型不能删除，请先切换到其他模型"}
+        try:
+            r = self._session.delete(self._url("/api/delete"), json={"model": name}, timeout=30)
+            if r.status_code in (200, 204):
+                try:
+                    cache = getattr(self, "_model_show_cache", None)
+                    if isinstance(cache, dict):
+                        cache.clear()
+                except Exception:
+                    pass
+                return {"ok": True, "deleted": name}
+            detail = (r.text or "")[:200]
+            return {"ok": False, "error": f"删除失败 HTTP {r.status_code}: {detail}"}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def check_models(self):
+        """模型体检：检查当前对话模型、语音模型、向量模型是否齐全。"""
+        try:
+            models = self.list_models().get("models", [])
+        except Exception:
+            models = []
+        names = [m.get("name") for m in models if m.get("name")]
+        local_chat = [m for m in models if m.get("chat") and not m.get("is_asr") and not m.get("is_embed")]
+        cur = str(self._settings.get("chat_model") or "").strip()
+        checks = []
+        cur_exists = (not cur.startswith("api|")) and (cur in names if cur else False)
+        checks.append({"key": "chat", "label": "当前对话模型", "ok": bool(cur_exists),
+                       "detail": (cur if cur_exists else (f"未找到 {cur}，请重新下载或切换模型" if cur else "还没有选择对话模型"))})
+        asr_ok = any("qwen3-asr:0.6b" in n.lower() for n in names)
+        checks.append({"key": "asr", "label": "语音模型 Qwen3-ASR 0.6B", "ok": bool(asr_ok),
+                       "detail": "已安装" if asr_ok else "未安装，语音输入不可用（可在设置里下载）"})
+        emb_names = [n for n in names if "embedding" in n.lower() or "embed" in n.lower()]
+        checks.append({"key": "embed", "label": "向量模型 Qwen3-Embedding 0.6B", "ok": bool(emb_names),
+                       "detail": (emb_names[0] if emb_names else "未安装，知识库只能使用关键词检索")})
+        missing = [c["label"] for c in checks if not c["ok"]]
+        total_gb = round(sum((m.get("size") or 0) for m in models) / 1073741824.0, 2)
+        return {"ok": True, "checks": checks, "missing": missing, "local_chat_count": len(local_chat),
+                "model_count": len(models), "total_size_gb": total_gb}
+
+    def vram_summary(self):
+        """当前显卡总显存 / 可用显存，用于模型菜单显示「能否流畅运行」。"""
+        try:
+            lim = self.model_context_limits(self._settings.get("chat_model") or "")
+            return {"ok": True, "vram_total_mb": float(lim.get("vram_total_mb") or 0),
+                    "vram_free_mb": float(lim.get("vram_free_mb") or 0),
+                    "vram_used_mb": float(lim.get("vram_used_mb") or 0)}
+        except Exception as e:
+            return {"ok": False, "error": str(e), "vram_total_mb": 0, "vram_free_mb": 0, "vram_used_mb": 0}
     def gpu_stats(self):
         """NVIDIA 显卡实时状态（利用率/显存/功耗/温度）+ 当前显存里加载的 Ollama 模型。"""
         out = {"ok": True, "ts": time.time(), "gpu": None, "gpu_count": 0, "cpu": None, "cpu_only": False,

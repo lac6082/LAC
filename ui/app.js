@@ -25,6 +25,8 @@
     enable_thinking: true, // 深度思考开关（顶部「思考」按钮）
     web_search: true, // 联网搜索开关（顶部「联网」按钮）
     web_search_api_key: '', // 联网搜索 API Key（LangSearch）；留空 = 使用内置 Bing + 360 联网搜索
+    web_freshness: 'noLimit', // 联网搜索时间筛选（LangSearch 生效）
+    web_site: '', // 联网搜索限定站点（可选，如 gov.cn）
     cpu_only: false, // 纯 CPU 推理开关（顶部知识库右边的「纯 CPU」按钮）
     work_mode: false, // 工作模式开关（顶部「工作」按钮）：Agent 工具调用，读写工作文件夹
     work_dir: '', // 工作文件夹；留空 = 程序所在目录（D:\APP）
@@ -36,6 +38,9 @@
     memory_mode: 'hybrid', // context=纯上下文；hybrid=上下文+历史对话库；history=纯历史对话库
     knowledge_bases: [],   // 后端维护的知识库列表
     active_kb_ids: [],     // 顶部「知识库」按钮当前勾选的外部知识库 id
+    kb_ignore_dirs: '',    // 知识库额外忽略的文件夹名（逗号分隔）
+    kb_max_file_mb: 80,    // 知识库单文件大小上限（MB）
+    kb_exts: '',           // 知识库只读取这些扩展名（逗号分隔，留空=全部支持类型）
   };
 
   // 常见第三方大模型服务商：接口地址内置，用户不用填地址
@@ -95,6 +100,9 @@
     embedModel: '',
     sidebarPrefCollapsed: false, // 宽屏下用户偏好的侧栏折叠状态（窄窗口自动折叠不改它）
     sidebarReady: false,
+    convQuery: '', // 侧边栏历史对话搜索关键词
+    editingMsgId: null, // 正在编辑重发的用户消息 id
+    vramInfo: null, // {vram_total_mb, vram_free_mb} 用于模型菜单显存适配提示
   };
 
   const DEFAULT_CONV_WINDOW = 8192; // 兜底值：拿不到后端上限时使用
@@ -301,9 +309,13 @@
       $('#monGpuName').textContent = (s && s.error) ? '读取失败：' + s.error : '无法读取 CPU 状态';
       $('#monModels').innerHTML = `<div class="mm-empty bad">读取 CPU 状态失败${s && s.error ? '：' + esc(s.error) : ''}</div>`;
       $('#monModelCount').textContent = '--';
+      const ab = $('#btnCpuAdmin');
+      if (ab) ab.classList.toggle('hidden', !!(s && s.is_admin));
       return;
     }
     live.className = 'mon-live ok';
+    const adminBtn = $('#btnCpuAdmin');
+    if (adminBtn) adminBtn.classList.toggle('hidden', !!(c.sensor_ok || c.is_admin));
     const coreTxt = c.cores ? ` · ${c.cores} 核 ${c.threads} 线程` : (c.threads ? ` · ${c.threads} 线程` : '');
     $('#monGpuName').textContent = (c.name || 'CPU') + coreTxt + ' · 纯 CPU 推理';
 
@@ -327,7 +339,7 @@
     if (pw == null) {
       $('#monPower').innerHTML = '--';
       $('#monPowerBar').style.width = '0%';
-      $('#monPowerSub').textContent = '需管理员权限读取 CPU 功耗';
+      $('#monPowerSub').textContent = c.is_admin ? '当前传感器读不到 CPU 功耗' : '点上方按钮以管理员重启后可读取 CPU 功耗';
     } else {
       $('#monPower').innerHTML = pw.toFixed(1) + '<span>W</span>';
       $('#monPowerBar').style.width = Math.min(100, Math.max(0, pw / pl * 100)) + '%';
@@ -352,7 +364,7 @@
     } else {
       $('#monTemp').innerHTML = '--';
       $('#monTempBar').style.width = '0%';
-      $('#monTempSub').textContent = tempTxt + ' · 需管理员权限读取风扇';
+      $('#monTempSub').textContent = tempTxt + (c.is_admin ? ' · 当前传感器读不到风扇' : ' · 点上方按钮以管理员重启后可读取风扇');
     }
 
     // 历史趋势（保留最近 60 个采样点）
@@ -695,7 +707,7 @@
           lang = code.slice(0, nl).trim();
           code = code.slice(nl + 1);
         }
-        out += `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || '代码')}</span><button class="code-copy" type="button" data-act="copycode">复制</button></div><pre><code>${esc(code.replace(/\n$/, ''))}</code></pre></div>`;
+        out += `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || '代码')}</span><span class="code-btns"><button class="code-copy" type="button" data-act="copycode">复制</button><button class="code-copy" type="button" data-act="savecode">保存</button></span></div><pre><code>${esc(code.replace(/\n$/, ''))}</code></pre></div>`;
       }
     }
     return out;
@@ -1133,6 +1145,12 @@
     updateConvMemModeNote(S.convModeBefore);
     convNameEl.value = conv.title || '';
     convPromptEl.value = conv.prompt || '';
+    const histBlock = $('#convHistoryScopeBlock');
+    if (histBlock) histBlock.classList.toggle('hidden', apiMode);
+    const csh = $('#convSkipHistory');
+    if (csh) csh.checked = !!conv.skip_history;
+    const chc = $('#convHistoryCross');
+    if (chc) chc.checked = !!conv.history_cross;
     const raw = storedWindowOf(conv);
     const lim = ctxLimitOf(currentModel());
     convWindowEl.value = raw === null ? '' : String(Math.min(raw, lim.max_tokens));
@@ -1192,6 +1210,8 @@
     conv.title = name || '新对话';
     conv.titleManual = !!(name && name !== '新对话');
     conv.prompt = convPromptEl.value || '';
+    if ($('#convSkipHistory')) conv.skip_history = !!$('#convSkipHistory').checked;
+    if ($('#convHistoryCross')) conv.history_cross = !!$('#convHistoryCross').checked;
     const raw = String(convWindowEl.value || '').trim();
     const n = Number(raw);
     const lim = ctxLimitOf(currentModel());
@@ -1248,9 +1268,16 @@
   }
 
   function renderSidebar() {
-    const list = S.conversations.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    let list = S.conversations.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const q = String(S.convQuery || '').trim().toLowerCase();
+    if (q) {
+      list = list.filter(c => {
+        const hay = [c.title || ''].concat((c.messages || []).map(m => m && m.content ? String(m.content) : '')).join('\n').toLowerCase();
+        return hay.includes(q);
+      });
+    }
     if (!list.length) {
-      convListEl.innerHTML = '<div class="conv-group-title">还没有对话</div>';
+      convListEl.innerHTML = q ? '<div class="conv-group-title">没有找到匹配的对话</div>' : '<div class="conv-group-title">还没有对话</div>';
       return;
     }
     let html = '';
@@ -1283,6 +1310,18 @@
   }
 
   // 联网搜索资料区（搜索中显示进度；拿到结果后显示来源链接列表；失败时显示原因）
+  function searchMetaHtml(s) {
+    if (!s) return '';
+    const bits = [];
+    if (s.engine) bits.push('来源：' + s.engine);
+    if (s.cached) bits.push('命中 10 分钟缓存');
+    if (s.site) bits.push('限定站点：' + s.site);
+    const fr = { noLimit: '', oneDay: '仅一天内', oneWeek: '一周内', oneMonth: '一个月内', oneYear: '一年内' }[s.freshness || 'noLimit'];
+    if (fr) bits.push('时间：' + fr);
+    if (s.fallback) bits.push('回退原因：' + s.fallback);
+    if (s.note) bits.push(s.note);
+    return bits.length ? `<div class="sr-meta">${esc(bits.join(' · '))}</div>` : '';
+  }
   function searchBoxHtml(m) {
     const s = m.search || {};
     const rs = s.results || [];
@@ -1292,11 +1331,11 @@
       const items = rs.map((r, i) =>
         `<a class="sr-item" href="${esc(r.url)}" data-link="${esc(r.url)}" title="${esc(r.title || '')}\n${esc(r.url)}"><span class="sr-idx">${i + 1}</span><span class="sr-title">${esc(r.title || r.url)}</span><span class="sr-src">${esc(hostOf(r.url))}</span></a>`
       ).join('');
-      return `<div class="sr-list">${qline}${items}</div>`;
+      return `<div class="sr-list">${qline}${searchMetaHtml(s)}${items}</div>`;
     }
     if (s.status) {
       const q = (s.queries && s.queries.length) ? `（搜索词：${s.queries.join(' ｜ ')}）` : '';
-      return `<div class="sr-head${s.error ? ' err' : ' searching'}"><span class="sr-ico">🔍</span> ${esc(s.status)}<span class="sr-queries-inline">${esc(q)}</span></div>`;
+      return `<div class="sr-head${s.error ? ' err' : ' searching'}"><span class="sr-ico">🔍</span> ${esc(s.status)}<span class="sr-queries-inline">${esc(q)}</span></div>${searchMetaHtml(s)}`;
     }
     return '';
   }
@@ -1319,7 +1358,8 @@
       if (hits.length) {
         html += '<div class="kb-hits">' + hits.map((h, i) => {
           const sc = (typeof h.score === 'number' && isFinite(h.score)) ? h.score.toFixed(2) : '';
-          return `<details class="kb-hit"><summary><span class="kb-hit-idx">${i + 1}</span><span class="kb-hit-src">${esc(h.source || '知识库')}</span>${sc ? `<span class="kb-hit-score">${sc}</span>` : ''}</summary><div class="kb-hit-text">${esc(h.text || '')}</div></details>`;
+          const loc = h.file ? `<div class="kb-hit-file">📄 ${esc(h.file)}${h.chunk !== undefined ? ` · 第 ${Number(h.chunk || 0) + 1} 段` : ''}</div>` : '';
+          return `<details class="kb-hit"><summary><span class="kb-hit-idx">${i + 1}</span><span class="kb-hit-src">${esc(h.source || '知识库')}</span>${sc ? `<span class="kb-hit-score">${sc}</span>` : ''}</summary>${loc}<div class="kb-hit-text">${esc(h.text || '')}</div></details>`;
         }).join('') + '</div>';
       }
       html += '</div>';
@@ -1409,7 +1449,7 @@
       return `<div class="msg user${selCls}" id="${esc(m.id)}">
         <div class="msg-main user-main">
           <div class="bubble">${body}${attHtml ? `<div class="msg-atts">${attHtml}</div>` : ''}</div>
-          <div class="msg-actions user-actions"><button class="act-btn act-del" data-act="delsel" type="button" title="删除消息（可批量选择）">删除</button></div>
+          <div class="msg-actions user-actions"><button class="act-btn" data-act="edit" type="button" title="修改这条消息并重新回答">编辑</button><button class="act-btn act-del" data-act="delsel" type="button" title="删除消息（可批量选择）">删除</button></div>
         </div>
         <div class="avatar user-avatar">我</div>
       </div>`;
@@ -1432,7 +1472,12 @@
       bodyHtml = `<div class="md">${mdToHtml(m.content)}${m.stopped ? '<span class="stopped-tag">已停止</span>' : ''}</div>`;
     }
 
-    const errHtml = m.error ? `<div class="err-box">⚠ ${esc(m.error)}</div>` : '';
+    const notices = Array.isArray(m.notices) ? m.notices : [];
+    const noticeHtml = notices.length
+      ? `<div class="notice-box">${notices.map(t => `<div>ℹ ${esc(t)}</div>`).join('')}</div>` : '';
+    const errHtml = m.error
+      ? `<div class="err-box">⚠ ${esc(m.error)}<div class="err-actions"><button class="act-btn" data-act="regen" type="button">重试</button><button class="act-btn" data-act="retry-short" type="button" title="把本次上下文缩小一半再重试">缩短上下文重试</button><button class="act-btn" data-act="pick-model" type="button">换个模型</button></div></div>`
+      : '';
 
     const stats = m.stats || {};
     let statHtml = '';
@@ -1450,7 +1495,9 @@
     let actions = '';
     actions += feedbackRowHtml(m);
     if (m.content) actions += '<button class="act-btn" data-act="copy" type="button">复制</button>';
-    if (isLast && !S.streaming && m.content) actions += '<button class="act-btn" data-act="regen" type="button">重新生成</button>';
+    if (m.content && !S.streaming) actions += '<button class="act-btn" data-act="continue" type="button" title="让模型接着这条回答继续往下写">继续生成</button>';
+    if (m.content && !S.streaming) actions += '<button class="act-btn" data-act="summarize" type="button" title="用简洁要点总结这条回答">摘要本条</button>';
+    if (!S.streaming) actions += '<button class="act-btn" data-act="regen" type="button" title="从这条回答重新生成">重新生成</button>';
     actions += '<button class="act-btn act-del" data-act="delsel" type="button" title="删除消息（可批量选择）">删除</button>';
 
     const selCls = S.msgSelMode ? (S.msgSelIds.has(m.id) ? ' selected' : '') : '';
@@ -1458,6 +1505,7 @@
       <div class="avatar ai-avatar">${AI_LOGO}</div>
       <div class="msg-main">
         ${thinkHtml}
+        ${noticeHtml}
         ${bodyHtml}
         ${errHtml}
         <div class="msg-actions">${actions}${m.model ? `<span class="msg-model" title="${esc(modelSource(m.model) || '本机 Ollama')}">${esc(modelDisplayName(m.model))}${modelSource(m.model) ? ' · ' + esc(modelSource(m.model)) : ''}</span>` : ''}${statHtml}</div>
@@ -1987,6 +2035,27 @@
   const mmExpanded = new Set(); // 已展开「详情」的模型（key = modelKey(m)）
   const MM_CHEV = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
 
+  function vramFitInfo(m) {
+    if (!m || m.local === false || !S.vramInfo || !(Number(S.vramInfo.vram_total_mb) > 0)) return null;
+    const sizeMB = (Number(m.size) || 0) / 1048576;
+    if (!sizeMB) return null;
+    const total = Number(S.vramInfo.vram_total_mb);
+    const free = Number(S.vramInfo.vram_free_mb) || 0;
+    const gb = x => (x / 1024).toFixed(1) + ' GB';
+    if (sizeMB <= free) return { cls: 'ok', text: `显存充足：模型 ${gb(sizeMB)}，当前可用 ${gb(free)}` };
+    if (sizeMB <= total) return { cls: 'warn', text: `显存可能不足：模型 ${gb(sizeMB)}，当前可用 ${gb(free)} / 共 ${gb(total)}；可能部分卸载到内存变慢` };
+    return { cls: 'bad', text: `显存不够：模型 ${gb(sizeMB)} > 共 ${gb(total)}，会卸载到内存 / CPU 运行，速度较慢` };
+  }
+  function vramFitHtml(m) {
+    const f = vramFitInfo(m);
+    return f ? `<p class="mk-fit ${f.cls}">${esc(f.text)}</p>` : '';
+  }
+  function refreshVramSummary() {
+    if (!api() || !api().vram_summary) return Promise.resolve();
+    return api().vram_summary().then(r => {
+      if (r && r.ok) { S.vramInfo = r; renderModelMenu(); renderModelManager(); }
+    }).catch(() => {});
+  }
   function renderModelMenu() {
     if (!modelMenu) return;
     const chats = chatModels();
@@ -2035,6 +2104,7 @@
         <div class="mk-detail">
           <p class="mk-desc">${esc(modelIntro(m))}</p>
           ${meta.length ? `<p class="mk-meta">${esc(meta.join(' · '))}</p>` : ''}
+          ${vramFitHtml(m)}
           <div class="mk-caps">${capsHtml}</div>
         </div>
       </div>`;
@@ -2048,7 +2118,7 @@
       const cur = currentModel();
       if (cur) mmExpanded.add(cur); // 首次打开自动展开当前模型的详情
     }
-    if (open) renderModelMenu();
+    if (open) { renderModelMenu(); refreshVramSummary(); }
     modelMenu.classList.toggle('hidden', !open);
     if (modelPill) modelPill.classList.toggle('open', open);
     if (modelBtn) modelBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2396,7 +2466,18 @@
 
     const userMsg = { id: uid('m'), role: 'user', content: msgText, time: Date.now() };
     if (pending.length) userMsg.attachments = pending;
+    if (S.editingMsgId) {
+      const editIdx = conv.messages.findIndex(m => m.id === S.editingMsgId);
+      if (editIdx >= 0) {
+        conv.messages.splice(editIdx); // 保留被编辑消息之前的内容，之后的全部丢弃并重新生成
+      }
+      S.editingMsgId = null;
+      const banner = $('#editBanner');
+      if (banner) banner.classList.add('hidden');
+    }
     conv.messages.push(userMsg);
+    if (!conv.skip_history) conv.skip_history = false;
+    if (!conv.history_cross) conv.history_cross = false;
     conv.updatedAt = Date.now();
     inputEl.value = '';
     S.pendingFiles = [];
@@ -2415,11 +2496,21 @@
     await runAssistant(conv, ctx);
   }
 
-  async function runAssistant(conv, ctx) {
-    const contextMsgs = Array.isArray(ctx) ? ctx : (ctx && ctx.msgs) || [];
+  async function runAssistant(conv, ctx, opts) {
+    opts = opts || {};
+    let contextMsgs = Array.isArray(ctx) ? ctx : (ctx && ctx.msgs) || [];
     const ctxInfo = (!Array.isArray(ctx) && ctx) ? ctx : null;
     const model = currentModel();
-    const winForRequest = (ctxInfo && ctxInfo.limit) || convWindowOf(conv, model);
+    let winForRequest = (ctxInfo && ctxInfo.limit) || convWindowOf(conv, model);
+    if (opts.shorten) {
+      // 缩短上下文重试：只保留最后一条用户消息（及其附件），并把上下文窗口砍半
+      const lastUserIdx = (() => { for (let i = contextMsgs.length - 1; i >= 0; i--) if (contextMsgs[i] && contextMsgs[i].role === 'user') return i; return -1; })();
+      contextMsgs = lastUserIdx >= 0 ? [contextMsgs[lastUserIdx]] : contextMsgs.slice(-1);
+      winForRequest = Math.max(1024, Math.min(winForRequest || 2048, Math.floor((Number(winForRequest) || 4096) / 2)));
+    }
+    if (opts.extraInstruction) {
+      contextMsgs = contextMsgs.concat([{ role: 'user', content: opts.extraInstruction }]);
+    }
     const assistant = {
       id: uid('m'),
       role: 'assistant',
@@ -2430,6 +2521,7 @@
       time: Date.now(),
       search: null, // 联网搜索：{status, results, error}
       kb: null, // 知识库检索：{status, layers:[{key,label,hits,count,status,message}], error}
+      notices: [], // 自动重试 / 保护提示
       steps: [], // 工作模式：工具步骤列表 {id, tool, title, detail, status, result}
       confirm: null, // 工作模式：等待用户确认的操作 {id, title, detail, preview, status}
       ctxInfo: ctxInfo ? {
@@ -2453,7 +2545,12 @@
       temperature: Number(S.settings.temperature),
       system: S.settings.system_prompt || '',
       context_window: winForRequest,
+      skip_history: !!conv.skip_history, // 本轮不检索历史对话知识库
+      history_cross: !!conv.history_cross, // 是否允许跨对话检索历史（默认只当前对话）
     };
+    if (opts.skipRetrieval) payload.skip_retrieval = true;
+    if (opts.extraInstruction) payload.extra_instruction = opts.extraInstruction;
+    if (opts.shorten) winForRequest = payload.context_window;
     // 外接 API 模型：不携带记忆模式/知识库配置，上下文只在本地保存和发送
     if (!apiMode) {
       payload.memory_mode = memoryMode();
@@ -2462,12 +2559,12 @@
     const convPrompt = (conv.prompt || '').trim();
     if (convPrompt) payload.conv_prompt = convPrompt; // 对话提示词：后端自动加在每一条用户消息前面
     const caps = modelCaps(model);
-    if (caps.thinking && !caps.thinkAuto) payload.think = !!S.settings.enable_thinking; // 只有支持思考且可开关的模型才传 think（API 模型由服务端自行决定）
+    if (caps.thinking && !caps.thinkAuto) payload.think = opts.shorten ? false : !!S.settings.enable_thinking; // 只有支持思考且可开关的模型才传 think（API 模型由服务端自行决定）
     // 只是导入文件/图片没打字时自动带的默认指令 → 不去联网搜“请看看我导入的图片”这种话
     const lastUserMsg = [...conv.messages].reverse().find(m => m.role === 'user');
     const autoAttachOnly = !!(lastUserMsg && Array.isArray(lastUserMsg.attachments) && lastUserMsg.attachments.length &&
       (lastUserMsg.content === '请看看我导入的图片。' || lastUserMsg.content === '请阅读我导入的文件。'));
-    if (caps.web && S.settings.web_search !== false && !autoAttachOnly) payload.web_search = true; // 联网搜索：回答前先搜网页资料
+    if (caps.web && S.settings.web_search !== false && !autoAttachOnly && !opts.shorten && !opts.extraInstruction) payload.web_search = true; // 联网搜索：回答前先搜网页资料
     if (caps.work && S.settings.work_mode) payload.work_mode = true; // 工作模式：Agent 工具调用（读写工作文件夹）
     try {
       res = await api().chat_start(payload);
@@ -2480,10 +2577,13 @@
     }
   }
 
-  async function regenerate() {
+  async function regenerate(msgId, shorten) {
     const conv = currentConv();
     if (!conv || S.streaming) return;
-    if (conv.messages.length && conv.messages[conv.messages.length - 1].role === 'assistant') {
+    if (msgId) {
+      const idx = conv.messages.findIndex(m => m.id === msgId && m.role === 'assistant');
+      if (idx >= 0) conv.messages.splice(idx); // 从这条回答起（含后续）全部丢弃重新生成
+    } else if (conv.messages.length && conv.messages[conv.messages.length - 1].role === 'assistant') {
       conv.messages.pop();
     }
     if (!conv.messages.some(m => m.role === 'user' && (m.content || (m.attachments && m.attachments.length)))) { renderMessages(); return; }
@@ -2494,7 +2594,58 @@
       conv.context_window = ctxLimitOf(model).max_tokens;
       scheduleSave();
     }
-    await runAssistant(conv, selectContextMsgs(conv));
+    await runAssistant(conv, selectContextMsgs(conv), shorten ? { shorten: true, skipRetrieval: true } : {});
+  }
+
+  function startEditMessage(msgId) {
+    const conv = currentConv();
+    if (!conv || S.streaming) return;
+    const m = conv.messages.find(x => x.id === msgId && x.role === 'user');
+    if (!m) return;
+    S.editingMsgId = msgId;
+    inputEl.value = m.content || '';
+    S.pendingFiles = Array.isArray(m.attachments) ? JSON.parse(JSON.stringify(m.attachments)) : [];
+    renderPendingFiles();
+    const banner = $('#editBanner');
+    if (banner) banner.classList.remove('hidden');
+    autoResize();
+    updateSendBtn();
+    inputEl.focus();
+    toast('正在编辑历史消息：发送后会替换原消息并重新回答，之后的消息会重新生成', 3500);
+  }
+
+  function cancelEditMessage() {
+    S.editingMsgId = null;
+    const banner = $('#editBanner');
+    if (banner) banner.classList.add('hidden');
+    inputEl.value = '';
+    S.pendingFiles = [];
+    renderPendingFiles();
+    autoResize();
+    updateSendBtn();
+  }
+
+  async function runContinueOrSummarize(kind, msgId) {
+    const conv = currentConv();
+    if (!conv || S.streaming) return;
+    const idx = conv.messages.findIndex(m => m.id === msgId && m.role === 'assistant');
+    if (idx < 0) return;
+    const target = conv.messages[idx];
+    if (!target.content) { toast('这条回答没有内容可继续/总结'); return; }
+    const model = currentModel();
+    await loadContextLimit(model);
+    const ctx = conv.messages.slice(0, idx + 1);
+    if (kind === 'continue') {
+      await runAssistant(conv, ctx, {
+        skipRetrieval: true,
+        extraInstruction: '请紧接着你上一条回答继续往下写（承接最后一个字继续，不要重复已经写过的内容，不要重新开头）。直接输出续写内容。',
+      });
+    } else {
+      await runAssistant(conv, ctx, {
+        skipRetrieval: true,
+        extraInstruction: '请用简洁的要点概括你上一条回答的核心内容（5 条以内），不要补充新内容。',
+      });
+    }
   }
 
   function finishStream(isError) {
@@ -2526,18 +2677,34 @@
     if (ev.type === 'delta') {
       m.content = (m.content || '') + (ev.content || '');
       scheduleStreamPatch();
+    } else if (ev.type === 'notice') {
+      m.notices = Array.isArray(m.notices) ? m.notices : [];
+      if (ev.content) m.notices.push(ev.content);
+      scheduleStreamPatch();
     } else if (ev.type === 'search_status') {
       m.search = { status: ev.status || '正在联网搜索…', results: [], error: false };
       scheduleStreamPatch();
     } else if (ev.type === 'search_results') {
-      m.search = { status: '', queries: ev.queries || [], results: ev.results || [], error: false };
+      m.search = {
+        status: '', queries: ev.queries || [], results: ev.results || [], error: false,
+        engine: ev.engine || '', cached: !!ev.cached, site: ev.site || '', freshness: ev.freshness || '',
+        fallback: ev.fallback || '', note: ev.note || '',
+      };
       scheduleStreamPatch();
     } else if (ev.type === 'search_error') {
-      m.search = { status: ev.status || '联网搜索失败，改用模型自身知识回答', results: [], error: true };
+      m.search = {
+        status: ev.status || '联网搜索失败，改用模型自身知识回答', results: [], error: true,
+        engine: ev.engine || '', cached: !!ev.cached, site: ev.site || '', freshness: ev.freshness || '',
+        fallback: ev.fallback || '', note: ev.note || '',
+      };
       scheduleStreamPatch();
     } else if (ev.type === 'search_empty') {
       // 搜到的结果和问题对不上（相关性没过关）→ 不展示任何资料，只说明没搜到相关内容
-      m.search = { status: ev.status || '没有搜到与这个问题相关的资料，已改用模型自身知识回答', queries: ev.queries || [], results: [], error: true };
+      m.search = {
+        status: ev.status || '没有搜到与这个问题相关的资料，已改用模型自身知识回答', queries: ev.queries || [], results: [], error: true,
+        engine: ev.engine || '', cached: !!ev.cached, site: ev.site || '', freshness: ev.freshness || '',
+        fallback: ev.fallback || '', note: ev.note || '',
+      };
       scheduleStreamPatch();
     } else if (ev.type === 'search_clear') {
       // 模型判断本次不需要联网搜索 → 去掉“正在分析问题…”的占位
@@ -3276,6 +3443,37 @@
     }
   }
 
+  function renderModelManager() {
+    const box = $('#modelMgrList');
+    if (!box) return;
+    const list = (S.models || []).filter(m => m.local !== false && m.chat !== false && !m.is_asr && !m.is_embed);
+    const wav = $('#modelMgrVram');
+    if (wav) {
+      if (S.vramInfo && Number(S.vramInfo.vram_total_mb) > 0) {
+        wav.textContent = `显存：可用 ${(Number(S.vramInfo.vram_free_mb) / 1024).toFixed(1)} GB / 共 ${(Number(S.vramInfo.vram_total_mb) / 1024).toFixed(1)} GB`;
+      } else wav.textContent = '';
+    }
+    if (!list.length) { box.innerHTML = '<div class="api-note">没有找到本机 Ollama 对话模型</div>'; return; }
+    box.innerHTML = list.map(m => {
+      const nm = m.name || '';
+      const cur = modelKey(m) === currentModel();
+      const f = vramFitInfo(m);
+      const meta = [m.params ? `参数 ${m.params}` : '', m.quant ? `量化 ${m.quant}` : '', m.size ? fmtSize(m.size) : ''].filter(Boolean).join(' · ');
+      const lock = cur ? '当前对话模型不能删除（先切换模型）' : '';
+      const btn = lock
+        ? `<span class="mmgr-lock" title="${esc(lock)}">使用中</span>`
+        : `<button type="button" class="btn-ghost small mmgr-del" data-del-model="${esc(nm)}">删除</button>`;
+      return `<div class="mmgr-row"><div class="mmgr-main"><b>${esc(nm)}</b><small>${esc(meta)}</small>${f ? `<small class="mk-fit ${f.cls}">${esc(f.text)}</small>` : ''}</div><div class="mmgr-btns">${btn}</div></div>`;
+    }).join('');
+  }
+  function refreshModelManager() {
+    renderModelManager();
+    if (!api() || !api().vram_summary) return;
+    api().vram_summary().then(r => {
+      if (r && r.ok) { S.vramInfo = r; renderModelManager(); }
+    }).catch(() => {});
+  }
+
   function openSettings() {
     $('#setOllamaUrl').value = S.settings.ollama_url || '';
     buildAsrSelectOptions();
@@ -3289,11 +3487,18 @@
     $('#setShowThinking').checked = !!S.settings.show_thinking;
     const wsak = $('#setWebSearchApiKey');
     if (wsak) wsak.value = S.settings.web_search_api_key || '';
+    if ($('#setWebFreshness')) $('#setWebFreshness').value = S.settings.web_freshness || 'noLimit';
+    if ($('#setWebSite')) $('#setWebSite').value = S.settings.web_site || '';
+    if ($('#setKbIgnoreDirs')) $('#setKbIgnoreDirs').value = S.settings.kb_ignore_dirs || '';
+    if ($('#setKbMaxFileMb')) $('#setKbMaxFileMb').value = S.settings.kb_max_file_mb || 80;
+    if ($('#setKbExts')) $('#setKbExts').value = S.settings.kb_exts || '';
+    refreshModelManager();
+    if (refreshModels) refreshModels(true).then(() => { renderModelManager(); refreshVramSummary(); }).catch(() => {});
     $('#setTheme').value = S.settings.theme === 'dark' ? 'dark' : 'light';
     const swd = $('#setWorkDir');
     if (swd) {
       swd.value = S.settings.work_dir || '';
-      swd.placeholder = '留空 = 程序所在目录（' + (S.defaultWorkDir || 'LAC_data\\工作文件') + '）';
+      swd.placeholder = '留空 = 程序所在目录（' + (S.defaultWorkDir || 'D:\\APP') + '）';
     }
     if ($('#setWorkCmd')) $('#setWorkCmd').checked = !!S.settings.work_allow_cmd;
     if ($('#setWorkConfirm')) $('#setWorkConfirm').checked = S.settings.work_confirm !== false;
@@ -3440,11 +3645,16 @@
       chat_model: setChatModel.value || S.settings.chat_model,
       temperature: isNaN(temp) ? 0.7 : temp,
       system_prompt: $('#setSystem').value || '',
-      asr_model: 'frozenlab/qwen3-asr:0.6b',
+      asr_model: setAsrModel.value || S.settings.asr_model,
       mic_device: (mic === null || isNaN(mic)) ? null : mic,
       auto_send: $('#setAutoSend').checked,
       show_thinking: $('#setShowThinking').checked,
       web_search_api_key: $('#setWebSearchApiKey') ? ($('#setWebSearchApiKey').value || '').trim() : (S.settings.web_search_api_key || ''),
+      web_freshness: $('#setWebFreshness') ? ($('#setWebFreshness').value || 'noLimit') : (S.settings.web_freshness || 'noLimit'),
+      web_site: $('#setWebSite') ? ($('#setWebSite').value || '').trim() : (S.settings.web_site || ''),
+      kb_ignore_dirs: $('#setKbIgnoreDirs') ? ($('#setKbIgnoreDirs').value || '').trim() : (S.settings.kb_ignore_dirs || ''),
+      kb_max_file_mb: (() => { const v = Number($('#setKbMaxFileMb') ? $('#setKbMaxFileMb').value : (S.settings.kb_max_file_mb || 80)); return isFinite(v) ? Math.max(1, Math.min(2048, v)) : 80; })(),
+      kb_exts: $('#setKbExts') ? ($('#setKbExts').value || '').trim() : (S.settings.kb_exts || ''),
       theme: $('#setTheme').value === 'dark' ? 'dark' : 'light',
       work_dir: $('#setWorkDir') ? ($('#setWorkDir').value || '').trim() : (S.settings.work_dir || ''),
       work_allow_cmd: $('#setWorkCmd') ? $('#setWorkCmd').checked : !!S.settings.work_allow_cmd,
@@ -3493,12 +3703,14 @@
 
   /* ASR 状态卡片 */
   function asrPolicy() {
-    return 'frozenlab/qwen3-asr:0.6b';
+    return (setAsrModel && setAsrModel.value) || S.settings.asr_model || 'auto';
   }
 
-  // GitHub 分享版固定使用 Qwen3-ASR 0.6B
+  // 实际使用的语音模型：auto 时取后端按对话模型体量匹配的结果（大模型→0.6B，小模型→1.7B）
   function selectedAsrModel() {
-    return 'frozenlab/qwen3-asr:0.6b';
+    const v = asrPolicy();
+    if (v !== 'auto') return v;
+    return (S.asrInfo && S.asrInfo.model) || 'frozenlab/qwen3-asr:1.7b';
   }
 
   let asrWarmPoll = null;
@@ -3581,6 +3793,11 @@
       }
       asrDot.className = 'asr-dot ok';
       let autoTip = '';
+      if (policy === 'auto') {
+        const chat = (S.asrInfo && S.asrInfo.chat_model) || modelDisplayName(currentModel()) || '';
+        const sz = S.asrInfo && S.asrInfo.chat_size_gb ? ` ${S.asrInfo.chat_size_gb}GB` : '';
+        autoTip = ` · 自动匹配：${chat || '当前模型'}${sz} → ${model.includes('0.6b') ? '0.6B' : '1.7B'}`;
+      }
       asrStatusText.textContent = `已就绪 · ${shownName}（本地离线${info.size ? ' · ' + fmtSize(info.size) : ''}）${autoTip}`;
     } else {
       asrDot.className = 'asr-dot bad';
@@ -3616,8 +3833,129 @@
   function bindEvents() {
     // 侧边栏
     $('#btnNew').addEventListener('click', () => {
+      if (S.editingMsgId) cancelEditMessage();
       if (!S.streaming) newConversation(true);
       closeSidebarIfNarrow();
+    });
+    const convSearchEl = $('#convSearch');
+    if (convSearchEl) {
+      convSearchEl.addEventListener('input', () => {
+        S.convQuery = convSearchEl.value || '';
+        renderSidebar();
+      });
+      convSearchEl.addEventListener('keydown', (e) => { e.stopPropagation(); });
+    }
+    const convSearchClear = $('#convSearchClear');
+    if (convSearchClear) convSearchClear.addEventListener('click', () => {
+      S.convQuery = '';
+      if (convSearchEl) { convSearchEl.value = ''; convSearchEl.focus(); }
+      renderSidebar();
+    });
+    const btnEditCancel = $('#btnEditCancel');
+    if (btnEditCancel) btnEditCancel.addEventListener('click', cancelEditMessage);
+    // 导出对话 Markdown / TXT
+    const doExport = async (fmt) => {
+      const id = S.convEditingId || S.currentId;
+      const conv = S.conversations.find(c => c.id === id);
+      if (!conv) { toast('当前没有可导出的对话'); return; }
+      if (!conv.messages || !conv.messages.length) { toast('这个对话还没有内容'); return; }
+      let r;
+      try { r = await api().export_conversation(conv.id, fmt); }
+      catch (e) { r = { ok: false, error: String(e) }; }
+      if (r && r.ok) toast(`已导出${fmt === 'txt' ? ' TXT' : ' Markdown'}：${r.path}`, 3500);
+      else if (r && r.canceled) { /* 用户取消 */ }
+      else toast('导出失败：' + ((r && r.error) || '未知错误'), 4000);
+    };
+    const btnExportMd = $('#btnExportMd');
+    if (btnExportMd) btnExportMd.addEventListener('click', () => doExport('md'));
+    const btnExportTxt = $('#btnExportTxt');
+    if (btnExportTxt) btnExportTxt.addEventListener('click', () => doExport('txt'));
+    // CPU 管理员重启按钮
+    const btnCpuAdmin = $('#btnCpuAdmin');
+    if (btnCpuAdmin) btnCpuAdmin.addEventListener('click', async () => {
+      if (btnCpuAdmin.dataset.busy) return;
+      btnCpuAdmin.dataset.busy = '1';
+      const old = btnCpuAdmin.textContent;
+      btnCpuAdmin.textContent = '正在请求管理员权限…';
+      let r;
+      try { r = await api().restart_as_admin(); } catch (e) { r = { ok: false, error: String(e) }; }
+      if (r && r.ok) {
+        toast('正在以管理员身份重新启动 LAC，稍等几秒会自动打开…', 4000);
+      } else {
+        delete btnCpuAdmin.dataset.busy;
+        btnCpuAdmin.textContent = old;
+        toast('管理员重启失败：' + ((r && r.error) || '未知错误'), 4500);
+      }
+    });
+    // 设置 -> 模型管理
+    const btnModelCheck = $('#btnModelCheck');
+    const modelCheckResult = $('#modelCheckResult');
+    if (btnModelCheck) btnModelCheck.addEventListener('click', async () => {
+      btnModelCheck.disabled = true;
+      const old = btnModelCheck.textContent;
+      btnModelCheck.textContent = '正在体检…';
+      let r;
+      try { r = await api().check_models(); } catch (e) { r = { ok: false, error: String(e) }; }
+      btnModelCheck.disabled = false;
+      btnModelCheck.textContent = old;
+      if (!r || !r.ok) {
+        if (modelCheckResult) modelCheckResult.innerHTML = `<span class="bad">体检失败：${esc((r && r.error) || '未知错误')}</span>`;
+        return;
+      }
+      if (modelCheckResult) {
+        modelCheckResult.innerHTML = (r.checks || []).map(c => `<div class="${c.ok ? 'ok' : 'bad'}">${c.ok ? '✓' : '✗'} <b>${esc(c.label)}</b>：${esc(c.detail)}</div>`).join('') +
+          `<div>本机共 ${Number(r.model_count || 0)} 个模型，占用 ${Number(r.total_size_gb || 0)} GB${r.missing && r.missing.length ? '；缺少：' + esc(r.missing.join('、')) : '；全部就绪'}</div>`;
+      }
+      toast((r.missing && r.missing.length) ? ('体检完成：有 ' + r.missing.length + ' 项缺失') : '模型体检完成：全部就绪');
+    });
+    const btnUnloadModels = $('#btnUnloadModels');
+    if (btnUnloadModels) btnUnloadModels.addEventListener('click', async () => {
+      if (btnUnloadModels.disabled) return;
+      btnUnloadModels.disabled = true;
+      const old = btnUnloadModels.textContent;
+      btnUnloadModels.textContent = '正在释放…';
+      let r;
+      try { r = await api().unload_models(); } catch (e) { r = { ok: false, error: String(e) }; }
+      btnUnloadModels.disabled = false;
+      btnUnloadModels.textContent = old;
+      if (!r || !r.ok) { toast('释放失败：' + ((r && r.error) || '未知错误')); return; }
+      const ul = r.unloaded || [];
+      toast(ul.length ? ('已释放：' + ul.join('、')) : '当前没有已加载的对话模型需要释放（语音/向量模型保持常驻）', 3500);
+      refreshVramSummary();
+    });
+    const modelMgrList = $('#modelMgrList');
+    if (modelMgrList) modelMgrList.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.mmgr-del');
+      if (!btn) return;
+      const nm = btn.getAttribute('data-del-model') || '';
+      if (!nm) return;
+      if (btn.dataset.armed !== '1') {
+        btn.dataset.armed = '1';
+        btn.textContent = '确认删除？';
+        btn.classList.add('danger');
+        setTimeout(() => {
+          if (!document.body.contains(btn)) return;
+          btn.dataset.armed = '';
+          btn.textContent = '删除';
+          btn.classList.remove('danger');
+        }, 3500);
+        return;
+      }
+      btn.disabled = true;
+      let r;
+      try { r = await api().delete_model(nm); } catch (err) { r = { ok: false, error: String(err) }; }
+      if (!r || !r.ok) {
+        btn.disabled = false;
+        btn.textContent = '删除';
+        btn.dataset.armed = '';
+        btn.classList.remove('danger');
+        toast('删除失败：' + ((r && r.error) || '未知错误'), 4000);
+        return;
+      }
+      toast('已删除模型：' + nm);
+      await refreshModels(true);
+      renderModelManager();
+      refreshVramSummary();
     });
     $('#btnCollapse').addEventListener('click', () => {
       setSidebarCollapsed(true, !isNarrowLayout());
@@ -3769,6 +4107,7 @@
       const id = item.getAttribute('data-id');
       if (id === S.currentId) { closeSidebarIfNarrow(); return; }
       if (S.streaming) { toast('正在生成中，请稍候再切换对话'); return; }
+      if (S.editingMsgId) cancelEditMessage();
       if (S.msgSelMode) exitMsgSelMode(false);
       S.currentId = id;
       renderSidebar();
@@ -4099,6 +4438,29 @@
         }
         return;
       }
+      const codeSave = e.target.closest('[data-act="savecode"]');
+      if (codeSave) {
+        const block = codeSave.closest('.code-block');
+        const pre = block ? block.querySelector('pre code') : null;
+        const langEl = block ? block.querySelector('.code-lang') : null;
+        const code = pre ? (pre.textContent || '') : '';
+        if (!code) return;
+        (async () => {
+          let r;
+          try { r = await api().save_code_file(code, langEl ? langEl.textContent || '' : ''); }
+          catch (err) { r = { ok: false, error: String(err) }; }
+          if (r && r.ok) {
+            codeSave.textContent = '已保存';
+            toast('代码已保存到：' + r.path, 3500);
+            setTimeout(() => { codeSave.textContent = '保存'; }, 1500);
+          } else if (r && r.canceled) {
+            // 用户取消另存为
+          } else {
+            toast('保存失败：' + ((r && r.error) || '未知错误'));
+          }
+        })();
+        return;
+      }
       const fbBtn = e.target.closest('.fb-btn');
       if (fbBtn) {
         const msgEl = fbBtn.closest('.msg');
@@ -4131,7 +4493,18 @@
         act.textContent = '已复制';
         setTimeout(() => { act.textContent = '复制'; }, 1200);
       } else if (a === 'regen') {
-        regenerate();
+        regenerate(m.role === 'assistant' ? m.id : undefined, false);
+      } else if (a === 'retry-short') {
+        regenerate(m.id, true);
+      } else if (a === 'pick-model') {
+        toast('在右上角模型下拉里换一个模型后，再点「重试」');
+        try { modelSelect.focus(); modelSelect.click(); } catch (err) { /* ignore */ }
+      } else if (a === 'edit') {
+        if (m.role === 'user') startEditMessage(m.id);
+      } else if (a === 'continue') {
+        if (m.role === 'assistant') runContinueOrSummarize('continue', m.id);
+      } else if (a === 'summarize') {
+        if (m.role === 'assistant') runContinueOrSummarize('summarize', m.id);
       } else if (a === 'delsel') {
         enterMsgSelMode();
       }

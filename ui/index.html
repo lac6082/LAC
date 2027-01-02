@@ -32,6 +32,11 @@
       <span class="plus">＋</span><span class="txt">新对话</span><kbd>Ctrl K</kbd>
     </button>
 
+    <div class="conv-search-wrap">
+      <input id="convSearch" type="text" placeholder="搜索历史对话（标题 / 内容）…" autocomplete="off">
+      <button type="button" id="convSearchClear" title="清空搜索">×</button>
+    </div>
+
     <div class="conv-scroll" id="convList"></div>
 
     <div class="side-foot">
@@ -137,6 +142,7 @@
     <div class="composer-outer">
       <div class="composer" id="composer">
         <div class="attach-list hidden" id="attachList"></div>
+        <div class="edit-banner hidden" id="editBanner"><span>正在编辑历史消息，发送后将替换原消息并重新回答</span><button type="button" id="btnEditCancel">取消编辑</button></div>
         <textarea id="input" rows="1" placeholder="输入消息，或按住 空格 说话…" spellcheck="false"></textarea>
         <div class="composer-tools">
           <div class="tools-left">
@@ -178,6 +184,7 @@
       </button>
     </div>
     <div class="mon-gpu" id="monGpuName">正在读取显卡…</div>
+    <button type="button" class="btn-ghost small mon-admin-btn hidden" id="btnCpuAdmin" title="以管理员身份重启 LAC，用于读取 CPU 风扇转速、温度与功耗传感器">以管理员身份重启（读取 CPU 风扇 / 温度 / 功耗）</button>
 
     <div class="mon-grid">
       <div class="mon-card">
@@ -286,6 +293,18 @@
         </div>
       </section>
 
+      <section class="set-sec" id="modelMgrSec">
+        <h3>模型管理 <span class="h3-sub">显存适配提示 · 模型体检 · 释放显存 · 删除模型</span></h3>
+        <div class="api-note">模型详情和本列表会按显卡实时可用显存提示「能否完整装下」（需先加载一次模型或打开本页后刷新）；删除模型会真正删除 Ollama 里的模型文件，当前对话模型、语音模型和向量模型受保护不可删除。</div>
+        <div class="mmgr-actions">
+          <button type="button" class="btn-ghost small" id="btnModelCheck">模型体检</button>
+          <button type="button" class="btn-ghost small" id="btnUnloadModels" title="把已加载的对话模型从显存/内存释放，保留语音和向量模型">释放已加载对话模型</button>
+          <span class="api-test-result" id="modelMgrVram"></span>
+        </div>
+        <div class="api-note" id="modelCheckResult"></div>
+        <div class="mmgr-list" id="modelMgrList"></div>
+      </section>
+
       <section class="set-sec" id="ggufImportSec">
         <h3>导入 GGUF 模型 <span class="h3-sub">拖入或选择本地 GGUF · 自动导入本机 Ollama</span></h3>
         <div class="api-note">把单个 .gguf、分片 GGUF（如 xxx-00001-of-00002.gguf）或整个文件夹拖到下面；分片会自动合并为一个模型导入，同名模型自动加后缀，不覆盖原模型。导入完成后可在上方「默认模型」里选择。</div>
@@ -335,6 +354,19 @@
         </div>
         <div id="kbList" class="kb-list"><div class="kb-empty">还没有知识库。点上面「选择文件夹并生成」添加一个文件夹。</div></div>
         <div class="conv-win-note" id="kbMemNote">需要向量检索时（混合模式 / 纯历史知识库模式，或启用了外部知识库），会为向量模型 qwen3-embedding:0.6b 预留约 1.0 GB 显存，对话上下文的推荐值和上限会按实时显存自动降低。三种记忆模式请在顶部齿轮「对话设置」里切换；顶部「知识库」按钮可选择本次启用哪些外部知识库。</div>
+        <div class="field-row">
+          <label>忽略文件夹</label>
+          <input id="setKbIgnoreDirs" type="text" placeholder="可选，逗号分隔，如 node_modules, 备份, 草稿">
+        </div>
+        <div class="field-row">
+          <label>单文件上限 MB</label>
+          <input id="setKbMaxFileMb" type="number" min="1" max="2048" step="1" placeholder="80">
+        </div>
+        <div class="field-row">
+          <label>只读取这些扩展名</label>
+          <input id="setKbExts" type="text" placeholder="留空=全部支持类型；如 pdf,docx,md,txt,png">
+        </div>
+        <div class="api-note">增量索引：只重新读取新增或修改的文件，未变化的文件直接复用旧文本块和向量，不会每次重建全部；这些过滤设置保存后，在知识库列表里点「重建」生效。图片（PNG/JPG 等）和扫描版 PDF 需要程序内置 OCR 组件才能识别文字，没有 OCR 时会在索引状态里提示跳过了多少个扫描件。</div>
       </section>
 
       <section class="set-sec" id="webApiSec">
@@ -343,7 +375,21 @@
           <label>LangSearch API Key</label>
           <input id="setWebSearchApiKey" type="password" autocomplete="off" placeholder="留空 = 使用 LAC 内置的 Bing + 360 联网搜索">
         </div>
-        <div class="api-note">填入 LangSearch 的 API Key 后，联网搜索会优先调用 API（返回标题、摘要和正文节选）；不填、额度用完或调用失败时自动回退到 LAC 自带的内置联网搜索。免费额度按天重置，Key 只保存在本机设置里。</div>
+        <div class="field-row">
+          <label>时间筛选</label>
+          <select id="setWebFreshness">
+            <option value="noLimit">不限时间</option>
+            <option value="oneDay">最近一天</option>
+            <option value="oneWeek">最近一周</option>
+            <option value="oneMonth">最近一个月</option>
+            <option value="oneYear">最近一年</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>限定站点</label>
+          <input id="setWebSite" type="text" placeholder="可选，如 gov.cn（留空=全网）">
+        </div>
+        <div class="api-note">填入 LangSearch 的 API Key 后，联网搜索会优先调用 API（返回标题、摘要和正文节选）；不填、额度用完或调用失败时自动回退到 LAC 自带的内置联网搜索。时间筛选只对 LangSearch 生效；限定站点同时作用于两种搜索；同一搜索词 10 分钟内命中缓存不重复消耗额度。每次搜索用的引擎、是否缓存、回退原因和筛选条件会显示在回答上方的检索资料框里。</div>
       </section>
 
       <section class="set-sec">
@@ -465,6 +511,12 @@
           </div>
           <div class="conv-win-note" id="convMemModeNote">默认混合模式。每次回答按固定顺序「历史对话知识库 → 外部知识库 → 联网」全部检索一遍，不会因为前一层命中就跳过后面的层。</div>
         </div>
+        <div class="field-row col" id="convHistoryScopeBlock">
+          <label>历史对话检索范围</label>
+          <label class="switch-row"><span>本轮不检索历史对话知识库（只用本次上下文）</span><input type="checkbox" id="convSkipHistory"></label>
+          <label class="switch-row"><span>允许检索其他历史对话（默认关闭，只检索当前对话）</span><input type="checkbox" id="convHistoryCross"></label>
+          <div class="conv-win-note">默认只会向量检索当前对话的历史内容，不会串到其他对话去；只有勾选上面的「允许检索其他历史对话」后才会跨对话检索，并且回答上方的知识库检索层会标明范围（仅当前对话 / 全部历史）。外部知识库用顶部「知识库」按钮勾选启用或取消。</div>
+        </div>
         <div class="field-row col">
           <label>上下文窗口（token）</label>
           <div class="conv-limit-info" id="convLimitInfo"></div>
@@ -476,9 +528,15 @@
         </div>
       </section>
     </div>
-    <div class="modal-foot">
-      <button class="btn-ghost" id="btnConvCancel">取消</button>
-      <button class="btn-primary" id="btnConvSave">保存</button>
+    <div class="modal-foot conv-foot">
+      <div class="conv-foot-left">
+        <button type="button" class="btn-ghost small" id="btnExportMd" title="导出当前对话为 Markdown 文件">导出 MD</button>
+        <button type="button" class="btn-ghost small" id="btnExportTxt" title="导出当前对话为 TXT 文件">导出 TXT</button>
+      </div>
+      <div class="conv-foot-right">
+        <button class="btn-ghost" id="btnConvCancel">取消</button>
+        <button class="btn-primary" id="btnConvSave">保存</button>
+      </div>
     </div>
   </div>
 </div>
