@@ -116,7 +116,7 @@ except Exception:  # 缺少音频解码组件时仍可用按钮导入文档/图�
 
 APP_NAME = "LAC"            # 数据目录前缀（LAC_data，便携工作区路径不变）
 APP_DISPLAY_NAME = "LAC"    # 普通本机版显示名；便携盘版（portable.flag / LAC_WORKSPACE）显示 LACP
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 SHARE_EDITION = True        # 分享版：自动检测并连接本机 Ollama，运行数据保存在程序目录，显示 GGUF 下载来源
 SHARE_WORK_SUBDIR = "工作文件"
 SHARE_OLLAMA_CANDIDATES = ("http://127.0.0.1:11434", "http://localhost:11434")
@@ -878,7 +878,7 @@ def _extract_pdf_text(path: Path) -> str | None:
             except Exception:
                 t = ""
             if t.strip():
-                pages.append(t.strip())
+                pages.append(f"【第 {i + 1} 页】\n{t.strip()}")
             total += len(t)
             if total > 200000:
                 break
@@ -894,7 +894,7 @@ def _extract_pdf_text(path: Path) -> str | None:
                     with Image.open(io.BytesIO(pix.tobytes("png"))) as im:
                         t = _ocr_pil_image(im)
                     if t.strip():
-                        pages.append(t.strip())
+                        pages.append(f"【第 {i + 1} 页】\n{t.strip()}")
                 doc.close()
             except Exception as e:
                 logger.warning("PDF OCR failed: %s", e)
@@ -3363,7 +3363,7 @@ class Api:
             if dialog_type is None:
                 dialog_type = getattr(webview, "OPEN_DIALOG", 10)
             img_pat = "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff"
-            aud_pat = "*.wav;*.mp3;*.flac;*.ogg;*.oga;*.opus;*.aiff;*.aif;*.m4a;*.aac;*.wma"
+            aud_pat = "*.wav;*.mp3;*.flac;*.ogg;*.oga;*.opus;*.aiff;*.aif;*.m4a;*.aac;*.wma;*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.flv;*.wmv"
             txt_pat = ("*.txt;*.md;*.csv;*.tsv;*.json;*.jsonl;*.log;*.xml;*.yaml;*.yml;*.ini;*.toml;"
                        "*.py;*.js;*.ts;*.html;*.css;*.c;*.cpp;*.java;*.go;*.rs;*.sql;*.sh;*.ps1")
             office_pat = "*.docx;*.xlsx;*.pptx;*.pdf;*.epub;*.rtf"
@@ -5874,7 +5874,11 @@ class Api:
                 got_any_stream = False
                 done_reason = ""
                 retry_continue = False
+                _v27_ph = {"prefill": False, "think": False, "decode": False}
                 try:
+                    if not _v27_ph["prefill"]:
+                        _v27_ph["prefill"] = True
+                        js_call(win, "__chatEvent", {"type": "phase", "phase": "prefill", "label": "预填充上下文（读取提示词与历史）"})
                     with self._chat_post(self._url("/api/chat"), json=body, timeout=(8, read_timeout)) as r:
                         if r.status_code != 200:
                             self._load_track_done(model, False)
@@ -5989,6 +5993,9 @@ class Api:
                                         t_first = time.time()
                                     if t_first_any is None:
                                         t_first_any = t_first
+                                    if not _v27_ph["think"]:
+                                        _v27_ph["think"] = True
+                                        js_call(win, "__chatEvent", {"type": "phase", "phase": "think", "label": "模型思考中（推理 token 生成）"})
                                     js_call(win, "__chatEvent", {"type": "thinking", "content": thinking})
                                 if content:
                                     got_content = True
@@ -5996,6 +6003,9 @@ class Api:
                                         t_first = time.time()
                                     if t_first_any is None:
                                         t_first_any = t_first
+                                    if not _v27_ph["decode"]:
+                                        _v27_ph["decode"] = True
+                                        js_call(win, "__chatEvent", {"type": "phase", "phase": "decode", "label": "生成正式回答"})
                                     js_call(win, "__chatEvent", {"type": "delta", "content": content})
                                 if j.get("done"):
                                     done_reason = str(j.get("done_reason") or "")
@@ -6003,7 +6013,10 @@ class Api:
                                         "eval_count": j.get("eval_count"),
                                         "eval_duration": j.get("eval_duration"),
                                         "prompt_eval_count": j.get("prompt_eval_count"),
+                                        "prompt_eval_duration": j.get("prompt_eval_duration"),
+                                        "load_duration": j.get("load_duration"),
                                         "total_duration": j.get("total_duration"),
+                                        "done_reason": done_reason,
                                     }
                                     break
                 except requests.exceptions.ReadTimeout:
@@ -6091,10 +6104,23 @@ class Api:
                         st["first_token_ms"] = int(max(t_first_any - t_start, 0) * 1000)
                     st["num_ctx"] = int(body.get("options", {}).get("num_ctx") or 0)
                     st["cpu_only"] = bool(int(body.get("options", {}).get("num_gpu", -1)) == 0)
+                    # 统计：prefill 速度 / 生成速度（decode tps）
                     ev, ed = st.get("eval_count"), st.get("eval_duration")
                     if ev and ed:
                         try:
                             st["tps"] = round(float(ev) / (float(ed) / 1e9), 2)
+                        except Exception:
+                            pass
+                    pe, pd = st.get("prompt_eval_count"), st.get("prompt_eval_duration")
+                    if pe and pd:
+                        try:
+                            st["prompt_tps"] = round(float(pe) / (float(pd) / 1e9), 2)
+                            st["prefill_ms"] = int(float(pd) / 1e6)
+                        except Exception:
+                            pass
+                    if st.get("load_duration"):
+                        try:
+                            st["load_ms"] = int(float(st["load_duration"]) / 1e6)
                         except Exception:
                             pass
                     stats = st
@@ -8811,6 +8837,12 @@ try:
     _lac_ext.install(Api, globals())
 except Exception as _ext_err:
     logger.exception("LAC extension module failed to load: %s", _ext_err)
+
+try:
+    import lac_v27 as _lac_v27
+    _lac_v27.install(Api, globals())
+except Exception as _v27_err:
+    logger.exception("LAC v2.7 module failed to load: %s", _v27_err)
 
 
 def main():
