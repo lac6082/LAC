@@ -60,6 +60,141 @@ def _fmt_bytes(n):
     return "0 B"
 
 
+# ---------------------------------------------------------------------- #
+# CPU 拓扑识别：推荐纯 CPU 线程数 = 性能核（P 核）数量；AMD 取物理核心数
+# ---------------------------------------------------------------------- #
+_CPU_TOPO_CACHE = None
+
+
+def _win_processor_efficiency_classes():
+    """用 GetLogicalProcessorInformationEx(RelationProcessorCore) 统计各 EfficiencyClass 的物理核心数。
+    Intel 大小核（12 代及以后）中性能核 EfficiencyClass 更高（通常为 1），能效核为 0；
+    非大小核 CPU 只有同一个档位。失败返回 {}。"""
+    if os.name != "nt":
+        return {}
+    try:
+        import ctypes
+        import struct
+        k = ctypes.windll.kernel32
+        n = ctypes.c_ulong(0)
+        k.GetLogicalProcessorInformationEx(0, None, ctypes.byref(n))
+        if not n.value:
+            return {}
+        buf = ctypes.create_string_buffer(n.value)
+        if not k.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(n)):
+            return {}
+        b = buf.raw
+        off = 0
+        counts = {}
+        blen = len(b)
+        while off + 8 <= blen:
+            rel, sz = struct.unpack_from("<II", b, off)
+            if rel == 0 and sz >= 10 and off + 10 <= blen:  # RelationProcessorCore
+                eff = struct.unpack_from("<B", b, off + 9)[0]  # Processor.EfficiencyClass
+                counts[eff] = counts.get(eff, 0) + 1
+            if sz <= 0:
+                break
+            off += sz
+        return counts
+    except Exception:
+        return {}
+
+
+def _cpu_vendor_and_name():
+    name = ""
+    ident = ""
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                try:
+                    name = str(winreg.QueryValueEx(k, "ProcessorNameString")[0] or "").strip()
+                except Exception:
+                    name = ""
+                try:
+                    ident = str(winreg.QueryValueEx(k, "Identifier")[0] or "").strip()
+                except Exception:
+                    ident = ""
+        except Exception:
+            pass
+    if not name:
+        try:
+            name = platform.processor() or ""
+        except Exception:
+            name = ""
+    txt = (name + " " + ident + " " + str(platform.processor() or "")).lower()
+    if "authenticamd" in txt or "amd" in txt:
+        vendor = "amd"
+    elif "genuineintel" in txt or "intel" in txt:
+        vendor = "intel"
+    else:
+        vendor = "unknown"
+    return vendor, name or "CPU"
+
+
+def _detect_cpu_topology_v27():
+    """返回 CPU 拓扑与推荐线程数（结果进程内缓存）。
+    规则：Intel 有大小核 → 取性能核（P 核）数量；AMD → 直接取物理核心数；
+    Intel 非大小核 → 取物理核心数；无法识别时回退物理核心数。"""
+    global _CPU_TOPO_CACHE
+    if _CPU_TOPO_CACHE:
+        return dict(_CPU_TOPO_CACHE)
+    logical = 0
+    physical = 0
+    try:
+        import psutil
+        logical = int(psutil.cpu_count(logical=True) or 0)
+        physical = int(psutil.cpu_count(logical=False) or 0)
+    except Exception:
+        pass
+    if not logical:
+        logical = int(os.cpu_count() or 4)
+    if not physical:
+        physical = logical
+    vendor, name = _cpu_vendor_and_name()
+    classes = _win_processor_efficiency_classes() if vendor == "intel" else {}
+    p_cores = physical
+    e_cores = 0
+    if vendor == "amd":
+        rec = physical
+        reason = f"AMD 处理器：按物理核心数推荐（{physical} 核）"
+    elif len(classes) >= 2:
+        max_eff = max(classes)
+        p_cores = int(classes.get(max_eff) or physical)
+        e_cores = int(sum(v for k, v in classes.items() if k != max_eff))
+        if not (0 < p_cores <= physical):
+            p_cores, e_cores = physical, 0
+        rec = p_cores
+        if e_cores > 0:
+            reason = f"Intel 大小核：取性能核（P 核）数量 {p_cores} 个（另有能效核 E 核 {e_cores} 个）"
+        else:
+            reason = f"按物理核心数推荐（{physical} 核）"
+    elif vendor == "intel":
+        rec = physical
+        reason = f"Intel 处理器：无大小核区分，按物理核心数推荐（{physical} 核）"
+    else:
+        rec = physical
+        reason = f"按物理核心数推荐（{physical} 核）"
+    try:
+        rec = int(rec or physical or 1)
+    except Exception:
+        rec = physical or 1
+    rec = max(1, min(rec, logical))
+    out = {
+        "vendor": vendor,
+        "vendor_label": "AMD" if vendor == "amd" else ("Intel" if vendor == "intel" else "CPU"),
+        "cpu_name": name,
+        "physical_cores": int(physical),
+        "logical_threads": int(logical),
+        "performance_cores": int(p_cores),
+        "efficiency_cores": int(e_cores),
+        "recommended_threads": rec,
+        "recommendation_reason": reason,
+    }
+    _CPU_TOPO_CACHE = dict(out)
+    return out
+
+
 class V27Store:
     """SQLite 主存储：设置/对话/消息全文索引 + 自动备份。原 JSON 文件继续保留作兼容与恢复用途。"""
 
@@ -1061,6 +1196,89 @@ def install(Api, G):
                          "auto_backup_maybe": _auto_backup_maybe, "fmt_bytes": _fmt_bytes}
 
     # ------------------------------------------------------------------ #
+    # 纯 CPU 线程数：返回推荐值（性能核数量 / AMD 物理核心数）并允许手动设置
+    # ------------------------------------------------------------------ #
+    def cpu_threads_info_v27(self):
+        try:
+            topo = _detect_cpu_topology_v27()
+            max_t = int(topo.get("logical_threads") or 1)
+            try:
+                cur = int(self._settings.get("cpu_threads") or 0)
+            except Exception:
+                cur = 0
+            if cur < 0:
+                cur = 0
+            if cur > max_t:
+                cur = max_t
+            out = {"ok": True, "cpu_only": bool(self._settings.get("cpu_only")), "current_threads": cur,
+                   "auto": cur == 0, "max_threads": max_t}
+            out.update(topo)
+            return out
+        except Exception as e:
+            logger.exception("cpu_threads_info_v27 failed")
+            return {"ok": False, "error": str(e)}
+
+    def set_cpu_threads_v27(self, threads):
+        """设置纯 CPU 推理线程数（0 = 自动 / Ollama 默认；1..逻辑线程数）。
+        纯 CPU 模式运行中修改时会卸载当前模型，下一次请求按新 num_thread 重新加载。"""
+        try:
+            topo = _detect_cpu_topology_v27()
+            max_t = int(topo.get("logical_threads") or 1)
+            try:
+                t = int(threads)
+            except Exception:
+                return {"ok": False, "error": "线程数无效"}
+            if t < 0:
+                t = 0
+            if t > max_t:
+                t = max_t
+            old = int(self._settings.get("cpu_threads") or 0)
+            self._settings["cpu_threads"] = int(t)
+            try:
+                self._persist_settings(self._settings)
+            except Exception:
+                logger.exception("persist cpu_threads failed")
+            reloading = bool(self._settings.get("cpu_only")) and old != t
+            if reloading:
+                try:
+                    threading.Thread(target=self._apply_cpu_mode, args=(True,), daemon=True).start()
+                except Exception:
+                    logger.exception("apply cpu mode after threads change failed")
+            info = cpu_threads_info_v27(self)
+            info["changed"] = old != t
+            info["reloading"] = reloading
+            info["recommended_used"] = bool(t and t == int(topo.get("recommended_threads") or -1))
+            return info
+        except Exception as e:
+            logger.exception("set_cpu_threads_v27 failed")
+            return {"ok": False, "error": str(e)}
+
+    Api.cpu_threads_info_v27 = cpu_threads_info_v27
+    Api.set_cpu_threads_v27 = set_cpu_threads_v27
+
+    # 设置弹窗里手动修改 cpu_threads 且当前为纯 CPU 模式时，也重新加载模型让线程数生效
+    _orig_save_settings_v27 = getattr(Api, "save_settings", None)
+    if _orig_save_settings_v27 and not getattr(_orig_save_settings_v27, "_v27_threads_wrapped", False):
+        def save_settings_v27_threads(self, s):
+            try:
+                old_cpu = bool(self._settings.get("cpu_only"))
+                old_t = int(self._settings.get("cpu_threads") or 0)
+            except Exception:
+                old_cpu, old_t = False, 0
+            res = _orig_save_settings_v27(self, s)
+            try:
+                if (isinstance(res, dict) and res.get("ok") and old_cpu
+                        and bool(self._settings.get("cpu_only"))
+                        and int(self._settings.get("cpu_threads") or 0) != old_t):
+                    threading.Thread(target=self._apply_cpu_mode, args=(True,), daemon=True).start()
+                    res["threads_reloading"] = True
+            except Exception:
+                logger.exception("save_settings thread change reload failed")
+            return res
+        save_settings_v27_threads._v27_threads_wrapped = True
+        Api.save_settings = save_settings_v27_threads
+
+    # ------------------------------------------------------------------ #
     # 自动调优（8GB 显存 / 纯 CPU / 上下文 / 线程 / 保活）
     # ------------------------------------------------------------------ #
     def _hardware_profile(self):
@@ -1077,6 +1295,18 @@ def install(Api, G):
                 prof["cpu_physical"] = prof["cpu_threads"]
         except Exception:
             pass
+        try:
+            topo = _detect_cpu_topology_v27()
+            prof["cpu_vendor"] = topo.get("vendor") or ""
+            prof["cpu_name"] = topo.get("cpu_name") or ""
+            prof["cpu_threads"] = int(topo.get("logical_threads") or prof["cpu_threads"])
+            prof["cpu_physical"] = int(topo.get("physical_cores") or prof["cpu_physical"])
+            prof["cpu_p_cores"] = int(topo.get("performance_cores") or 0)
+            prof["cpu_e_cores"] = int(topo.get("efficiency_cores") or 0)
+            prof["recommended_threads"] = int(topo.get("recommended_threads") or 0)
+            prof["recommendation_reason"] = topo.get("recommendation_reason") or ""
+        except Exception:
+            logger.exception("hardware profile cpu topology failed")
         if os.name == "nt":
             try:
                 flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1148,9 +1378,13 @@ def install(Api, G):
                     score += 20
                 if score > best_score:
                     best_score, best = score, m
-            threads = max(2, min(int(prof["cpu_threads"]), int(prof["cpu_physical"]) * 2))
-            if prof["cpu_physical"] <= 4:
-                threads = max(2, int(prof["cpu_physical"]))
+            # 纯 CPU 线程数：Intel 大小核取性能核（P 核）数量；AMD 取物理核心数
+            threads = int(prof.get("recommended_threads") or 0)
+            if not threads:
+                threads = max(2, min(int(prof["cpu_threads"]), int(prof["cpu_physical"]) * 2))
+                if prof["cpu_physical"] <= 4:
+                    threads = max(2, int(prof["cpu_physical"]))
+            threads = max(1, min(int(threads), int(prof.get("cpu_threads") or threads)))
             rec = {
                 "cpu_only": bool(cpu_only),
                 "cpu_threads": int(threads) if cpu_only else 0,
@@ -1166,6 +1400,8 @@ def install(Api, G):
                 reasons.append(f"未检测到可用的 NVIDIA 显卡，内存 {ram_gb:.1f} GB。")
             if cpu_only:
                 reasons.append("显存低于 4GB 或没有独显，建议开启纯 CPU 推理，避免模型加载到显存失败或频繁换入换出。")
+                if prof.get("recommendation_reason"):
+                    reasons.append(prof["recommendation_reason"] + "，纯 CPU 线程数将按该推荐值设置。")
             else:
                 reasons.append(f"{vram:.1f} GB 显存建议上下文 {nctx} tokens、模型闲置 {keep} 后释放，给语音/嵌入模型留出空间。")
             if best:
