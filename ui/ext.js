@@ -173,13 +173,13 @@
       if (conv) {
         const root = conv.thread_root || conv.id;
         const sibs = (S.conversations || []).filter(c => (c.thread_root || c.id) === root);
-        btnT.textContent = '💬 话题' + (sibs.length > 1 ? ' ' + sibs.length : '');
-      } else btnT.textContent = '💬 话题';
+        btnT.textContent = '话题' + (sibs.length > 1 ? ' ' + sibs.length : '');
+      } else btnT.textContent = '话题';
     }
-    if (btnB) btnB.textContent = '🌿 分支' + (conv && Array.isArray(conv.branches) && conv.branches.length ? ' ' + conv.branches.length : '');
+    if (btnB) btnB.textContent = '分支' + (conv && Array.isArray(conv.branches) && conv.branches.length ? ' ' + conv.branches.length : '');
     if (btnC) {
       const cp = conv && conv.copilot_id ? currentCopilots().find(x => x.id === conv.copilot_id) : null;
-      btnC.textContent = cp ? (cp.icon || '🤖') + ' ' + (cp.name || '助手') : '🤖 助手';
+      btnC.textContent = cp ? (cp.name || '助手') : '助手';
       btnC.classList.toggle('on', !!cp);
     }
   }
@@ -202,7 +202,7 @@
     if (!conv) { toast('先发一条消息或新建对话'); return; }
     const root = conv.thread_root || conv.id;
     conv.thread_root = root;
-    const extra = { title: '新话题', thread_root: root, project_id: conv.project_id || '', copilot_id: conv.copilot_id || '', prompt: conv.prompt || '' };
+    const extra = { title: '新话题', thread_root: root, project_id: conv.project_id || '', copilot_id: conv.copilot_id || '', prompt: conv.prompt || '', work_dir: conv.work_dir || '' };
     if (Array.isArray(conv.kb_ids)) extra.kb_ids = conv.kb_ids.slice();
     const nc = L().newConversation(true, extra);
     if (!Array.isArray(conv.kb_ids)) delete nc.kb_ids;
@@ -297,7 +297,7 @@
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'chip-btn'; b.id = 'btnSkills';
       b.title = '技能：点击选择技能插入输入框，或在消息开头输入 /技能名（如 /summarize 长文总结）';
-      b.textContent = '🧩 技能';
+      b.textContent = '技能';
       promptLib.parentNode.insertBefore(b, promptLib.nextSibling);
     }
     const composer = $('#composer');
