@@ -3209,6 +3209,7 @@
       memory_summary: memorySummary || undefined,
       inherited_summary: inheritedSummary || undefined,
     };
+    if (conv.work_dir) payload.work_dir = conv.work_dir; // 2.7：每对话独立工作文件夹
     if (opts.skipRetrieval) payload.skip_retrieval = true;
     if (opts.extraInstruction) payload.extra_instruction = opts.extraInstruction;
     if (opts.shorten) winForRequest = payload.context_window;
