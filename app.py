@@ -116,7 +116,7 @@ except Exception:  # 缺少音频解码组件时仍可用按钮导入文档/图�
 
 APP_NAME = "LAC"            # 数据目录前缀（LAC_data，便携工作区路径不变）
 APP_DISPLAY_NAME = "LAC"    # 普通本机版显示名；便携盘版（portable.flag / LAC_WORKSPACE）显示 LACP
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 SHARE_EDITION = True        # 分享版：自动检测并连接本机 Ollama，运行数据保存在程序目录，显示 GGUF 下载来源
 SHARE_WORK_SUBDIR = "工作文件"
 SHARE_OLLAMA_CANDIDATES = ("http://127.0.0.1:11434", "http://localhost:11434")
@@ -438,6 +438,85 @@ def default_settings():
         s["chat_model"] = PORTABLE_DEFAULT_CHAT_MODEL
         s["asr_model"] = PORTABLE_DEFAULT_ASR_MODEL
     return s
+
+# --------------------------------------------------------------------------- #
+# P2/P3：API Key 本地加密（Windows DPAPI）、设置保护
+# --------------------------------------------------------------------------- #
+SECRET_SETTING_KEYS = ("web_search_api_key", "tavily_api_key", "serper_api_key")
+_DPAPI_PREFIX = "dpapi:"
+
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi_crypt(data: bytes, encrypt: bool) -> bytes:
+    """调用 Windows CryptProtectData / CryptUnprotectData；非 Windows 或失败时抛异常由上层回退。"""
+    if os.name != "nt":
+        raise RuntimeError("DPAPI only available on Windows")
+    from ctypes import wintypes
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    buf = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DATA_BLOB()
+    fn = crypt32.CryptProtectData if encrypt else crypt32.CryptUnprotectData
+    fn.argtypes = [ctypes.POINTER(_DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(_DATA_BLOB),
+                   ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DATA_BLOB)]
+    fn.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    ok = fn(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out))
+    if not ok:
+        raise OSError("DPAPI call failed")
+    try:
+        out = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+    return out
+
+
+def _protect_secret(value: str) -> str:
+    s = str(value or "")
+    if not s or s.startswith(_DPAPI_PREFIX):
+        return s
+    try:
+        enc = _dpapi_crypt(s.encode("utf-8"), True)
+        return _DPAPI_PREFIX + base64.b64encode(enc).decode("ascii")
+    except Exception:
+        return s
+
+
+def _unprotect_secret(value: str) -> str:
+    s = str(value or "")
+    if not s.startswith(_DPAPI_PREFIX):
+        return s
+    try:
+        raw = base64.b64decode(s[len(_DPAPI_PREFIX):])
+        dec = _dpapi_crypt(raw, False)
+        return dec.decode("utf-8")
+    except Exception:
+        return s
+
+
+def _map_secrets(settings: dict, encrypt: bool) -> dict:
+    """返回设置副本：顶层和 third_apis 里的密钥加密/解密，不修改原对象。"""
+    out = copy.deepcopy(settings or {})
+    fn = _protect_secret if encrypt else _unprotect_secret
+    for k in SECRET_SETTING_KEYS:
+        if out.get(k):
+            out[k] = fn(out[k])
+    apis = out.get("third_apis")
+    if isinstance(apis, list):
+        for tp in apis:
+            if isinstance(tp, dict) and tp.get("api_key"):
+                tp["api_key"] = fn(tp["api_key"])
+    return out
+
+
+def is_fake_secret_placeholder(v: str) -> bool:
+    return False
+
 
 # --------------------------------------------------------------------------- #
 # P2/P3：API Key 本地加密（Windows DPAPI）、设置保护
@@ -2305,8 +2384,12 @@ class Api:
             old_sigs = old_meta.get("file_sigs") if isinstance(old_meta, dict) else {}
             if not isinstance(old_sigs, dict):
                 old_sigs = {}
+            # 向量模型变化：仍旧索引存的是旧模型向量，则丢弃旧向量，利用已保存的文本块重新生成（无需重新读取原文件）
+            cur_embed_model = self._kb_embed_model(force=True)
+            old_embed_model = (old_meta.get("embed_model") if isinstance(old_meta, dict) else "") or EMBED_MODEL_DEFAULT
+            embed_changed = bool(cur_embed_model and old_chunks and old_embed_model != cur_embed_model)
             old_vecs = None
-            if kb.get("has_vectors") and vec_path.exists() and len(old_chunks):
+            if kb.get("has_vectors") and vec_path.exists() and len(old_chunks) and not embed_changed:
                 try:
                     cand = np.load(vec_path)
                     if cand.shape and int(cand.shape[0]) == len(old_chunks):
@@ -2348,7 +2431,7 @@ class Api:
                         file_sigs[fp] = sig
                 if not reused:
                     try:
-                        text, orig_len = extract_document_text(f, limit=KB_MAX_FILE_CHARS)
+                        text, orig_len = self._ext_extract_for_kb(f, limit=KB_MAX_FILE_CHARS)
                     except Exception as fe:
                         text, orig_len = None, 0
                         failed_files.append({"file": f.name, "path": fp, "reason": str(fe)[:160]})
@@ -2386,7 +2469,7 @@ class Api:
                             "available" if ocr_available() else "missing")
 
             # ---- 只对新增/修改/尚无向量的文本块生成向量，未变化文件复用旧向量 ----
-            embed_model = self._kb_embed_model(force=True)
+            embed_model = cur_embed_model or self._kb_embed_model(force=True)
             vectors = None
             has_vectors = False
             embed_error = ""
@@ -2418,7 +2501,7 @@ class Api:
             else:
                 embed_error = "未安装向量模型"
 
-            save_json(meta_path, {"kb_id": kb_id, "chunks": chunks, "file_sigs": file_sigs})
+            save_json(meta_path, {"kb_id": kb_id, "chunks": chunks, "file_sigs": file_sigs, "embed_model": embed_model or old_embed_model})
             if has_vectors:
                 np.save(vec_path, vectors)
             elif vec_path.exists():
@@ -2432,6 +2515,8 @@ class Api:
                 msg = f"索引已是最新：复用 {reused_files} 个未变文件，共 {len(chunks)} 个文本块"
             else:
                 msg = f"已生成 {len(chunks)} 个文本块（{doc_count} 个文件）"
+            if embed_changed and has_vectors:
+                msg += f"；已切换向量模型为 {embed_model} 并沿用原文本块重新生成向量"
             if truncated_files:
                 msg += f"，{truncated_files} 个超长文件只取了前 {KB_MAX_FILE_CHARS} 字"
             if ocr_skipped:
@@ -2551,6 +2636,14 @@ class Api:
                 "kb_id": kb.get("id") or "",
             })
         scored.sort(key=lambda x: -x["score"])
+
+        # 可选外部重排模型（DashScope / SiliconFlow）；未配置或失败时维持本地打分
+        try:
+            reranked = self._ext_rerank(query, scored[:max(top_k * 3, 16)])
+            if reranked:
+                scored = reranked
+        except Exception:
+            pass
 
         # 简单的相似内容去重（同一文件相邻块重叠很多）
         def _too_similar(a: str, b: str) -> bool:
@@ -3273,7 +3366,7 @@ class Api:
             aud_pat = "*.wav;*.mp3;*.flac;*.ogg;*.oga;*.opus;*.aiff;*.aif;*.m4a;*.aac;*.wma"
             txt_pat = ("*.txt;*.md;*.csv;*.tsv;*.json;*.jsonl;*.log;*.xml;*.yaml;*.yml;*.ini;*.toml;"
                        "*.py;*.js;*.ts;*.html;*.css;*.c;*.cpp;*.java;*.go;*.rs;*.sql;*.sh;*.ps1")
-            office_pat = "*.docx;*.xlsx;*.pptx;*.pdf"
+            office_pat = "*.docx;*.xlsx;*.pptx;*.pdf;*.epub;*.rtf"
             file_types = (
                 # pywebview 会校验过滤器：描述部分只能用文字/数字/空格，不能用“、”这类标点
                 f"常用图片音频和文档 ({img_pat};{aud_pat};{txt_pat};{office_pat})",
@@ -4387,7 +4480,7 @@ class Api:
         if site.startswith("www."):
             site = site[4:]
         selected = str(self._settings.get("web_provider") or "auto").strip().lower()
-        if selected not in ("auto", "langsearch", "builtin", "tavily", "serper", "searxng"):
+        if selected not in ("auto", "langsearch", "builtin", "tavily", "serper", "searxng", "bocha"):
             selected = "auto"
         search_queries = list(queries) if not site else [f"{q} site:{site}" for q in queries]
 
@@ -4440,14 +4533,15 @@ class Api:
         has_tavily = bool(str(self._settings.get("tavily_api_key") or "").strip())
         has_serper = bool(str(self._settings.get("serper_api_key") or "").strip())
         has_searx = bool(str(self._settings.get("searxng_url") or "").strip())
-        configured = {"langsearch": has_lang, "tavily": has_tavily, "serper": has_serper, "searxng": has_searx}
+        has_bocha = bool(str(self._settings.get("bocha_api_key") or "").strip())
+        configured = {"langsearch": has_lang, "tavily": has_tavily, "serper": has_serper, "searxng": has_searx, "bocha": has_bocha}
         names = {"langsearch": "LangSearch", "tavily": "Tavily", "serper": "Serper (Google)",
-                 "searxng": "SearXNG", "builtin": "内置 Bing + 360"}
+                 "searxng": "SearXNG", "bocha": "博查 BoCha", "builtin": "内置 Bing + 360"}
         if selected == "auto":
-            order = [p for p in ("langsearch", "tavily", "serper", "searxng") if configured[p]] + ["builtin"]
+            order = [p for p in ("bocha", "langsearch", "tavily", "serper", "searxng") if configured[p]] + ["builtin"]
         else:
             order = [selected]
-            for p in ("langsearch", "tavily", "serper", "searxng"):
+            for p in ("bocha", "langsearch", "tavily", "serper", "searxng"):
                 if p != selected and configured[p]:
                     order.append(p)
             if "builtin" not in order:
@@ -4475,6 +4569,11 @@ class Api:
                     if not has_searx:
                         raise RuntimeError("未填写 SearXNG 地址")
                     raw = self._search_api_merged(self._search_searxng, search_queries, 6)
+                    is_api = True
+                elif prov == "bocha":
+                    if not has_bocha:
+                        raise RuntimeError("未填写博查 API Key")
+                    raw = self._search_api_merged(self._search_bocha, search_queries, 6)
                     is_api = True
                 else:
                     raw = self._search_and_merge(search_queries)
@@ -5317,6 +5416,13 @@ class Api:
                 mparts.append("【当前对话早期内容的自动压缩摘要（长期记忆）】\n" + memory_summary[:3500])
             mparts.append("这些是过去对话的摘要，仅作背景记忆参考；如与用户当前问题无关请忽略。")
             messages.append({"role": "system", "content": "\n\n".join(mparts)})
+        # 扩展：全局记忆 / 预置助手 / Soul 人格边界 / 项目指令 / 技能系统
+        try:
+            _ext_sys = self._ext_system_context(payload)
+            if _ext_sys:
+                messages.append({"role": "system", "content": _ext_sys})
+        except Exception:
+            logger.exception("ext system context failed")
         raw_msgs = payload.get("messages") or []
         conv_id = str(payload.get("conversation_id") or payload.get("conv_id") or "").strip()
         mode = str(payload.get("memory_mode") or self._settings.get("memory_mode") or "hybrid")
@@ -7843,7 +7949,7 @@ class Api:
         except Exception as e:
             add("workdir", "工作文件夹可写", False, f"无法写入：{e}", "open_settings")
         prov = str(self._settings.get("web_provider") or "auto")
-        keys = sum(bool(str(self._settings.get(k) or "").strip()) for k in ("web_search_api_key", "tavily_api_key", "serper_api_key"))
+        keys = sum(bool(str(self._settings.get(k) or "").strip()) for k in ("web_search_api_key", "tavily_api_key", "serper_api_key", "bocha_api_key"))
         if str(self._settings.get("searxng_url") or "").strip():
             keys += 1
         add("web", "联网搜索配置", True,
@@ -8698,6 +8804,13 @@ class Api:
     def quit_all(self):
         """U 盘版主界面的「完全退出」按钮：停止 USB Ollama 并退出 LACP。"""
         return self.quit_app()
+
+
+try:
+    import lac_ext as _lac_ext
+    _lac_ext.install(Api, globals())
+except Exception as _ext_err:
+    logger.exception("LAC extension module failed to load: %s", _ext_err)
 
 
 def main():

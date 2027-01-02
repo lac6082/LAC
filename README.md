@@ -2,6 +2,61 @@
 
 LAC 是一个面向 Windows 的本地 AI 对话程序：通过 **Ollama** 运行本地大模型和语音识别模型，也支持接入第三方 OpenAI 兼容 API。程序采用桌面 WebView 界面，聊天记录、设置和知识库索引默认保存在本机。
 
+## 2.6.0 最新功能：技能生态 + 对话 / 知识库 / 数据系统全面升级
+
+> LAC 2.6.0 面向 Chatbox 的主要差距补齐了「知识库与文档」「对话体验与界面」「搜索 / 数据 / 系统」三块，并把 Skills 技能系统做成了可扩展的技能生态；本机版、U 盘便携版 LACP、GitHub 分享版同步更新。
+
+### Skills 技能系统与生态
+
+- **16 个内置技能**：长文总结、周报生成、文章润色、小说审稿、中英互译、代码审查、报错排查、SQL 助手、表格分析、会议纪要、费曼学习、简历优化、合同风险审阅、深度调研、文案创作、教案设计。
+- **快捷调用**：输入框下方新增「技能」按钮，输入 `/` 也会弹出技能菜单；选中技能后以 `/技能id` 发送，自动把该技能的指令注入系统提示词。
+- **技能中心**（设置 → 技能中心）：新建、编辑（名称 / 图标 / 分类 / 描述 / 指令正文）、启用停用、删除；内置技能复制后生成 `-custom` 自定义副本。
+- **导入外部技能**：支持选择本地技能文件夹（读取其中的 `SKILL.md`，YAML front-matter 自动解析名称/描述/图标/分类）；也支持填入 GitHub 仓库地址直接从 codeload 下载 ZIP 导入（40 MB / 20 个技能上限）；还会只读发现 `~/.claude/skills` 与 `~/.agents/skills` 里的技能。
+- 技能以 `DATA_DIR/skills/<id>/SKILL.md` 存储，可随备份/迁移一起带走。
+
+### 知识库与文档增强
+
+- **嵌入模型可选**：设置 → 知识库高级里可选择用于建库的向量模型（需本机已拉取）；切换嵌入模型重建知识库时会复用已保存的文本块，只重新计算向量，无需重新读取原文件。
+- **外部重排（可选）**：接入 DashScope `gte-rerank` 与 SiliconFlow `/v1/rerank`，设置 API Key 后检索时对候选片段重排；不填或调用失败自动回退本地混合打分。
+- **MinerU 云解析（可选）**：设置 MinerU API Key 后，复杂 PDF / 文档优先走 MinerU v4 云解析，超时（150 秒）或失败自动回退内置解析。
+- **本地视觉模型**：可指定本机 Ollama 视觉模型用来描述知识库中的图片内容。
+- **更多文档格式**：新增 EPUB、RTF 读取（加上原有 txt / md / csv / json / 代码 / docx / xlsx / pptx / pdf / 图片 / 扫描版 PDF）。
+- **原文片段查看器**：知识库命中条目和历史对话命中条目新增「查看原文」按钮，可查看命中块前后各一段，或当前/上/下一轮历史消息上下文，方便核对出处。
+
+### 对话体验与界面
+
+- **多话题（Topic）**：在同一对话下创建多个话题，共享同一组历史上下文（`thread_root` 关联），可在头部「话题」里新建和切换。
+- **对话分支（Branch）**：编辑历史消息重发时，自动把原来的后续消息保存为分支（最多保留 10 个），可在头部「分支」里恢复或删除。
+- **归档与项目**：对话可归档，侧栏支持「归档」视图和按项目筛选；对话设置可指定所属项目，侧栏显示项目、话题、创建时间等元信息。
+- **发送队列**：生成过程中继续输入并按回车，会把消息加入队列；当前回答完成后自动依次发送（可在设置中关闭）。
+- **对话设置扩展**：可指定当前对话使用的助手、所属项目、是否归档、使用的知识库（跟随默认或手动多选）、手动压缩摘要（选消息生成摘要并应用为长期记忆，可自定义压缩提示词，可清除）。
+- **上下文估算**：输入框下方实时显示当前发送内容与上下文占用估算。
+- **渲染增强**：回答内容支持 KaTeX 数学公式（块级 `$$...$$`、`\[...\]` 与行内 `\(...\)`）、Mermaid 图表（代码块标注 `mermaid` 自动渲染）、highlight.js 代码高亮（亮/暗主题自适应）。
+- **外观定制**：设置 → 外观支持强调色、界面字号、简洁气泡、隐藏头像、聊天背景图、代码自动换行、界面语言（简体中文 / English 轻量翻译）。
+- **对话内设置**：顶部设置弹窗整合为 10 个扩展分区（外观、助手与全局记忆、技能中心、知识库高级、搜索扩展、语音增强、项目、Token 用量、数据备份与导入导出、系统与更新），并支持设置搜索过滤。
+
+### 助手 / 全局记忆 / 项目 / Soul
+
+- **6 个预置助手**：写作助手、翻译专家、编程搭档、学习导师、小说编辑、办公助理；可新建、编辑、删除，每个助手支持独立提示词与助手记忆；对话可按助手运行。
+- **全局记忆**：设置中统一管理长期记忆条目，可按开关启用，自动注入系统提示。
+- **Soul 人格**：可填写人格设定与边界，注入每次对话的系统提示。
+- **项目管理**：可创建项目，给项目写固定指令，对话归属于项目后自动生效，并在侧栏按项目筛选。
+
+### 搜索增强
+
+- **博查 BoCha 搜索**：设置 → 联网搜索 API 新增「博查 BoCha」选项，填写 `bocha_api_key` 后可用；自动模式的顺序为 博查 → LangSearch → Tavily → Serper → SearXNG → 内置 Bing + 360，失败或额度用完自动回退。
+- **只读网页抓取工具 `fetch_webpage`**：工作模式下模型可调用该工具抓取指定 URL 的网页正文（仅 HTTP/HTTPS、禁止内网地址、自动剔除脚本与样式），可选开启 OCR 识别网页中最多 3 张图片里的文字，用于总结网页/查资料。
+
+### 数据、用量与系统
+
+- **完整备份**：导出/恢复 ZIP 备份，可选是否包含知识库索引；恢复前自动创建 `pre-restore-*` 备份，恢复后自动重载界面数据。
+- **对话导出与导入**：可把当前对话或全部对话导出为 `.lac.json`；支持导入 LAC `.lac.json`、Chatbox 导出 JSON、DeepSeek 导出 JSON。
+- **Token 用量统计**：记录每次回答的 prompt / completion / cached tokens，按今日 / 本周 / 本月 / 总计和模型统计，可重置。
+- **自动更新**：支持检查 GitHub Release 新版本、在界面下载最新 `LAC-Setup-*.exe`（非 Lite）并静默启动安装；也可选择只提示不下载。
+- **系统与网络**：系统信息面板、打开日志/错误报告、代理设置（跟随系统 / 直连 / 自定义代理）、开机启动（当前用户注册表 Run）。
+- **语音增强**：可切换本地 Ollama 语音识别或云端 OpenAI 兼容 `/v1/audio/transcriptions` 接口（可填地址 / Key / 模型）；转写后可用当前本机对话模型纠错（可关闭）。
+- **版本与安装包**：版本号升至 2.6.0，完整版与轻量版安装包同步更新。
+
 ## 最新功能：P2/P3 全面升级（P0/P1 功能全部保留）
 
 ### 可选联网搜索 API（LangSearch）+ 结果筛选与缓存
@@ -91,21 +146,21 @@ LAC 内置的 Bing + 360 联网搜索不需要任何 Key，安装后即可使用
 
 **更新与发布**
 
-- 除完整安装包（含 OCR，约 170 MB）外，新增轻量安装包（不含 OCR 组件，约 93 MB）；轻量版除图片/扫描版 PDF 的 OCR 文字识别外功能一致，PDF 读取和导出仍可用。
+- 除完整安装包（含 OCR，约 175 MB）外，新增轻量安装包（不含 OCR 组件，约 97 MB）；轻量版除图片/扫描版 PDF 的 OCR 文字识别外功能一致，PDF 读取和导出仍可用。
 - 仓库提供 `sign_release.ps1` 代码签名脚本：配置 PFX 证书或证书指纹后可为 exe 和安装包做 SHA256 签名并校验；没有有效证书时无法消除 SmartScreen“未知发布者”提示。
 
 ## 下载安装
 
 ### 1. 下载文件
 
-进入 **[Releases](https://github.com/lac6082/LAC/releases/tag/v2.5.0)** 下载下面 4 个文件：
+进入 **[Releases](https://github.com/lac6082/LAC/releases/tag/v2.6.0)** 下载下面 4 个文件：
 
 | 文件 | 说明 |
 | --- | --- |
-| [LAC-Setup-2.5.0-Lite.exe](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Setup-2.5.0-Lite.exe) | **轻量安装包（约 93 MB）**：不含 OCR 组件，其他功能与完整版一致，默认安装到 `D:\LACShare` |
-| [LAC-Setup-2.5.0.exe](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Setup-2.5.0.exe) | **完整安装包（约 170 MB）**：内置 OCR（图片和扫描版 PDF 可识别文字），默认安装到 `D:\LACShare` |
-| [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
-| [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.5.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
+| [LAC-Setup-2.6.0-Lite.exe](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Setup-2.6.0-Lite.exe) | **轻量安装包（约 97 MB）**：不含 OCR 组件，其他功能与完整版一致，默认安装到 `D:\LACShare` |
+| [LAC-Setup-2.6.0.exe](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Setup-2.6.0.exe) | **完整安装包（约 175 MB）**：内置 OCR（图片和扫描版 PDF 可识别文字），默认安装到 `D:\LACShare` |
+| [LAC-Voice-Qwen3-ASR-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Voice-Qwen3-ASR-0.6b.zip) | 语音模型 Qwen3-ASR 0.6B（约 924 MB），**必须安装**；解压后文件夹名为 `语音模型_Qwen3-ASR-0.6b` |
+| [LAC-Embedding-Qwen3-Embedding-0.6b.zip](https://github.com/lac6082/LAC/releases/download/v2.6.0/LAC-Embedding-Qwen3-Embedding-0.6b.zip) | 向量模型 Qwen3-Embedding 0.6B（约 582 MB），**必须安装**；解压后文件夹名为 `向量模型_Qwen3-Embedding-0.6b` |
 
 > GitHub 仓库源码和 Release 提供的 LAC 分享版**固定使用 Qwen3-ASR 0.6B 语音模型**，不支持切换 1.7B 或其他语音模型；设置里的语音识别模型选项会锁定为 `frozenlab/qwen3-asr:0.6b`。
 
@@ -115,7 +170,7 @@ LAC 内置的 Bing + 360 联网搜索不需要任何 Key，安装后即可使用
 
 ### 3. 安装 LAC 主程序
 
-双击 `LAC-Setup-2.5.0-Lite.exe`（轻量版）或 `LAC-Setup-2.5.0.exe`（完整版），按提示安装。安装程序默认把 LAC 安装到 `D:\LACShare`，并创建桌面快捷方式「LAC 分享版」。两种安装包装到同一位置，装其中一个即可。
+双击 `LAC-Setup-2.6.0-Lite.exe`（轻量版）或 `LAC-Setup-2.6.0.exe`（完整版），按提示安装。安装程序默认把 LAC 安装到 `D:\LACShare`，并创建桌面快捷方式「LAC 分享版」。两种安装包装到同一位置，装其中一个即可。
 
 ### 4. 安装语音模型（Qwen3-ASR 0.6B）
 
@@ -187,6 +242,7 @@ python app.py
 - **第三方 API**：可接入 DeepSeek、通义千问、Kimi、智谱、硅基流动、豆包、OpenAI 等服务；切换到第三方 API 时，知识库、联网搜索、性能面板和回答反馈会自动隐藏，上下文只保存在本地。
 - **文件导入**：支持点击文件按钮或直接把文件拖入输入框；导入格式会结合当前模型能力自动判断。
 - **界面**：对话右侧短杠导航会根据窗口高度自动显示或隐藏，并在边缘渐隐。
+- **2.6.0 新增**：Skills 技能系统（16 个内置技能 + 技能中心 + 本地/GitHub 导入 + 发现 Claude/Agents 技能目录）、6 个预置助手、全局记忆、Soul 人格与边界、项目、多话题与对话分支、发送队列、手动压缩摘要、KaTeX 公式 / Mermaid 图表 / 代码高亮、外观定制、知识库嵌入模型切换 / 外部重排 / MinerU / 视觉模型 / EPUB+RTF、博查搜索、fetch_webpage 网页抓取、完整备份与恢复、LAC/Chatbox/DeepSeek 对话导入、Token 用量统计、自动更新、代理与开机启动、云端 ASR 与转写纠错。
 - **P2/P3 增强**：多搜索服务商与搜索词改写、知识库混合检索与任务队列、长对话自动摘要与继承记忆、模型专属参数与预加载、多版本回答 / 对话内搜索 / 提示词模板 / 导出 Word 与 PDF、启动自检与诊断包、API Key DPAPI 加密、危险命令拦截与纯 CPU 线程设置等（详见上方「P2/P3 升级内容」）。
 
 ## 系统要求
@@ -223,7 +279,8 @@ pyinstaller LAC-lite.spec   # 轻量版：dist\LAC.exe（不含 OCR，需指定�
 ```text
 LAC/
 ├─ app.py            # 桌面端主程序：Ollama/API 调用、知识库、语音、工作模式
-├─ ui/               # 前端界面（HTML / CSS / JS）
+├─ lac_ext.py        # 2.6 扩展模块：技能、助手/记忆/项目、知识库增强、备份导入、用量、云 ASR、自动更新
+├─ ui/               # 前端界面（HTML / CSS / JS + ext.js / ext.css + vendor/ KaTeX·Mermaid·highlight.js）
 ├─ assets/           # 图标与 CPU 传感器读取库（LibreHardwareMonitor）
 ├─ LAC.spec          # PyInstaller 完整版打包配置（含 OCR）
 ├─ LAC-lite.spec     # PyInstaller 轻量版打包配置（不含 OCR）
@@ -241,6 +298,7 @@ LAC/
 - **Ollama** — 本地模型运行时
 - **Qwen 系列模型** — 对话、向量、语音模型，使用时请遵循对应模型许可证
 - **LibreHardwareMonitor** — 用于读取 CPU 温度、风扇和功耗传感器（纯 CPU 模式性能面板）
+- **KaTeX / highlight.js / Mermaid** — 数学公式、代码高亮与图表渲染（已内置在 ui/vendor，无需联网）
 - **pywebview** — 桌面 WebView 界面
 - **PyInstaller** — Windows 可执行文件打包
 

@@ -764,7 +764,17 @@
   }
 
   function mdToHtml(src) {
-    const parts = String(src || '').split('```');
+    let raw = String(src || '');
+    // 数学公式保护：先替换为占位符，避免 Markdown 转义破坏反斜杠/花括号；渲染后由 ext.js 用 KaTeX 排版
+    const mathStore = [];
+    raw = raw.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\((.+?)\\\)/g, (mm, a, b, c) => {
+      const tex = (a !== undefined ? a : (b !== undefined ? b : c)) || '';
+      const disp = (a !== undefined || b !== undefined) ? '1' : '0';
+      const idx = mathStore.length;
+      mathStore.push({ tex, disp });
+      return '@@LAC_MATH_' + idx + '@@';
+    });
+    const parts = raw.split('```');
     let out = '';
     for (let i = 0; i < parts.length; i++) {
       if (i % 2 === 0) {
@@ -777,8 +787,17 @@
           lang = code.slice(0, nl).trim();
           code = code.slice(nl + 1);
         }
-        out += `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || '代码')}</span><span class="code-btns"><button class="code-copy" type="button" data-act="copycode">复制</button><button class="code-copy" type="button" data-act="savecode">保存</button><button class="code-copy" type="button" data-act="savecodework" title="保存到工作文件夹的「代码」子目录">工作夹</button></span></div><pre><code>${esc(code.replace(/\n$/, ''))}</code></pre></div>`;
+        const safeLang = String(lang || '').replace(/[^a-zA-Z0-9_+#.-]/g, '').toLowerCase();
+        out += `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || '代码')}</span><span class="code-btns"><button class="code-copy" type="button" data-act="copycode">复制</button><button class="code-copy" type="button" data-act="savecode">保存</button><button class="code-copy" type="button" data-act="savecodework" title="保存到工作文件夹的「代码」子目录">工作夹</button></span></div><pre><code${safeLang ? ` class="language-${esc(safeLang)}"` : ''}>${esc(code.replace(/\n$/, ''))}</code></pre></div>`;
       }
+    }
+    if (mathStore.length) {
+      out = out.replace(/@@LAC_MATH_(\d+)@@/g, (mm, idx) => {
+        const it = mathStore[Number(idx)];
+        if (!it) return '';
+        const cls = it.disp === '1' ? 'math-fallback math-display' : 'math-fallback';
+        return `<span class="${cls}" data-tex="${esc(it.tex)}" data-display="${it.disp}">${esc(it.tex)}</span>`;
+      });
     }
     return out;
   }
@@ -800,6 +819,9 @@
   function applyTheme() {
     const theme = S.settings.theme === 'dark' ? 'dark' : 'light';
     document.body.dataset.theme = theme;
+    if (window.__LAC_APPLY_APPEARANCE) {
+      try { window.__LAC_APPLY_APPEARANCE(); } catch (e) { /* ignore */ }
+    }
   }
 
   /* ---------------- 响应式布局：窄窗口自动收起侧栏，宽屏恢复用户偏好 ---------------- */
@@ -834,7 +856,7 @@
     return S.conversations.find(c => c.id === S.currentId) || null;
   }
 
-  function newConversation(activate) {
+  function newConversation(activate, extra) {
     const conv = {
       id: uid('c'),
       title: '新对话',
@@ -844,6 +866,7 @@
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    if (extra && typeof extra === 'object') Object.assign(conv, extra);
     S.conversations.unshift(conv);
     if (activate !== false) {
       S.msgSelMode = false;
@@ -1052,6 +1075,51 @@
     return '来自对话《' + (src.title || '历史对话') + '》：\n' + dg;
   }
 
+  // 把一组消息压缩成简短的抽取式摘要（长对话自动压缩 / 继承其他对话记忆用，不额外消耗模型调用）
+  function buildConversationDigest(msgs, maxChars) {
+    maxChars = maxChars || 2400;
+    const bits = [];
+    for (const m of (msgs || [])) {
+      if (!m || !m.content) continue;
+      const txt = String(m.content).replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      if (m.role === 'user') bits.push('用户问：' + (txt.length > 160 ? txt.slice(0, 160) + '…' : txt));
+      else if (m.role === 'assistant') bits.push('助手答：' + (txt.length > 220 ? txt.slice(0, 220) + '…' : txt));
+    }
+    let out = bits.join('\n');
+    if (out.length > maxChars) out = out.slice(0, maxChars - 1) + '…';
+    return out;
+  }
+  function memorySummaryFor(conv, ctx) {
+    const parts = [];
+    if (conv && conv.manual_compact && conv.manual_compact.summary) {
+      parts.push('【手动压缩摘要（对话中期内容，已由用户确认保留）】\n' + String(conv.manual_compact.summary));
+    }
+    if (ctx && ctx.droppedRounds > 0) {
+      const rounds = buildContextRounds(conv.messages);
+      const kept = Math.max(0, Number(ctx.keptRounds) || 0);
+      const dropped = rounds.slice(0, Math.max(0, rounds.length - kept));
+      if (dropped.length) {
+        const dg = buildConversationDigest(dropped.flat(), 2200);
+        if (dg) parts.push('【当前对话早期内容自动压缩摘要（共 ' + dropped.length + ' 轮）】\n' + dg);
+      }
+    }
+    const sentText = ((ctx && ctx.msgs) || []).map(x => String((x && x.content) || '')).join('\n');
+    const pins = (conv.messages || []).filter(m => m && m.pinned && m.content && !sentText.includes(String(m.content).slice(0, 100)));
+    if (pins.length) {
+      parts.push('【用户置顶的重要消息】\n' + pins.slice(-6).map(m => (m.role === 'user' ? '用户：' : '助手：') + String(m.content).slice(0, 500)).join('\n'));
+    }
+    return parts.join('\n\n');
+  }
+  function inheritedSummaryFor(conv) {
+    if (!conv || !conv.inherit_id) return '';
+    const src = S.conversations.find(c => c.id === conv.inherit_id && c.id !== conv.id);
+    if (!src) return '';
+    const dg = buildConversationDigest(src.messages || [], 2800);
+    if (!dg) return '';
+    return '来自对话《' + (src.title || '历史对话') + '》：\n' + dg;
+  }
+
   // 按滑动窗口挑选要发给模型的上下文：从最新一轮往前累加，再加一轮就会超过窗口时，更早的轮次整轮舍去
   function roundMsgOut(x) {
     const o = { role: x.role, content: x.content };
@@ -1059,7 +1127,13 @@
     return o;
   }
   function selectContextMsgs(conv) {
-    const rounds = buildContextRounds(conv && conv.messages);
+    let allMsgs = (conv && conv.messages) || [];
+    // 手动压缩：只保留压缩锚点之后的消息（锚点及更早内容用 manual_compact.summary 代替）
+    if (conv && conv.manual_compact && conv.manual_compact.anchor_id) {
+      const ai = allMsgs.findIndex(m => m && m.id === conv.manual_compact.anchor_id);
+      if (ai >= 0) allMsgs = allMsgs.slice(ai + 1);
+    }
+    const rounds = buildContextRounds(allMsgs);
     const win = convWindowOf(conv);
     const totalTokens = rounds.reduce((s, r) => s + r.reduce((a, x) => a + x.tokens, 0), 0);
     // 纯历史知识库模式：不把旧的显存上下文发给模型，只发送本轮最新的用户问题；历史靠后端检索
@@ -1289,6 +1363,9 @@
     renderConvSettingsLimit();
     refreshConvWindowStat();
     convModal.classList.remove('hidden');
+    if (window.__LAC_FILL_CONV_SETTINGS) {
+      try { window.__LAC_FILL_CONV_SETTINGS(conv); } catch (e) { /* ignore */ }
+    }
     convNameEl.focus();
     // 后台再刷一遍（显卡 / 模型 / 语音模型可能变化）
     loadContextLimit(currentModel(), true).then((lim2) => {
@@ -1353,6 +1430,9 @@
     persistSettingsQuietly();
     if ($('#convSkipHistory')) conv.skip_history = !!$('#convSkipHistory').checked;
     if ($('#convHistoryCross')) conv.history_cross = !!$('#convHistoryCross').checked;
+    if (window.__LAC_COLLECT_CONV_SETTINGS) {
+      try { window.__LAC_COLLECT_CONV_SETTINGS(conv); } catch (e) { /* ignore */ }
+    }
     const raw = String(convWindowEl.value || '').trim();
     const n = Number(raw);
     const lim = ctxLimitOf(currentModel());
@@ -1675,6 +1755,13 @@
   function renderSidebar() {
     let list = S.conversations.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     if (S.convFavOnly) list = list.filter(c => !!c.favorite);
+    list = list.filter(c => S.convArchiveView ? !!c.archived : !c.archived);
+    const projects = Array.isArray(S.settings && S.settings.projects) ? S.settings.projects : [];
+    const pf = String(S.projectFilter || '');
+    if (pf) {
+      if (pf === '__none') list = list.filter(c => !c.project_id);
+      else list = list.filter(c => c.project_id === pf);
+    }
     const q = String(S.convQuery || '').trim().toLowerCase();
     if (q) {
       list = list.filter(c => {
@@ -1684,25 +1771,47 @@
     }
     if (!list.length) {
       convListEl.innerHTML = q ? '<div class="conv-group-title">没有找到匹配的对话</div>'
-        : (S.convFavOnly ? '<div class="conv-group-title">还没有收藏的对话（在对话设置里勾选收藏）</div>' : '<div class="conv-group-title">还没有对话</div>');
+        : (S.convArchiveView ? '<div class="conv-group-title">归档里还没有对话</div>'
+        : (S.convFavOnly ? '<div class="conv-group-title">还没有收藏的对话（在对话设置里勾选收藏）</div>'
+        : (pf ? '<div class="conv-group-title">这个项目下还没有对话</div>' : '<div class="conv-group-title">还没有对话</div>')));
       return;
     }
+    const threadCount = {};
+    for (const c of S.conversations) {
+      const root = c.thread_root || c.id;
+      threadCount[root] = (threadCount[root] || 0) + 1;
+    }
+    const fmtDate = (ts) => {
+      try {
+        const d = new Date(ts || Date.now());
+        return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      } catch (e) { return ''; }
+    };
     let html = '';
     let lastGroup = '';
     for (const c of list) {
       const g = dayGroup(c.updatedAt || c.createdAt || Date.now());
       if (g !== lastGroup) {
-        html += `<div class="conv-group-title">${esc(g)}</div>`;
+        html += `<div class="conv-group-title">${esc(S.convArchiveView ? '已归档 · ' + g : g)}</div>`;
         lastGroup = g;
       }
       const active = c.id === S.currentId ? ' active' : '';
       const armed = c.id === S.delArmedId;
       const tags = Array.isArray(c.tags) ? c.tags : [];
       const tagHtml = tags.length ? `<span class="c-tags">${tags.slice(0, 4).map(t => `<span class="c-tag">${esc(t)}</span>`).join('')}</span>` : '';
+      const proj = c.project_id ? projects.find(p => p.id === c.project_id) : null;
+      const metaBits = [];
+      if (proj) metaBits.push(`<span class="c-proj">📁 ${esc(proj.name || '项目')}</span>`);
+      const root = c.thread_root || c.id;
+      if (threadCount[root] > 1) metaBits.push('<span class="c-thread-tag">话题</span>');
+      if (c.createdAt) metaBits.push(`<span class="c-date">${esc(fmtDate(c.createdAt))}</span>`);
+      const metaHtml = metaBits.length ? `<span class="c-meta">${metaBits.join('')}</span>` : '';
+      const archLabel = c.archived ? '取消归档' : '归档';
       html += `<div class="conv-item${active}${armed ? ' del-armed' : ''}${c.favorite ? ' is-fav' : ''}" data-id="${esc(c.id)}" title="${esc(c.title || '新对话')}">
         ${CONV_SVG}
-        <span class="c-main"><span class="c-title">${esc(c.title || '新对话')}</span>${tagHtml}</span>
+        <span class="c-main"><span class="c-title">${esc(c.title || '新对话')}</span>${metaHtml}${tagHtml}</span>
         <button class="c-fav${c.favorite ? ' on' : ''}" data-fav="${esc(c.id)}" title="${c.favorite ? '取消收藏' : '收藏对话'}">${c.favorite ? '★' : '☆'}</button>
+        <button class="c-arch${c.archived ? ' on' : ''}" data-arch="${esc(c.id)}" title="${archLabel}">${c.archived ? '↩' : '🗄'}</button>
         <button class="c-set" data-set="${esc(c.id)}" title="对话设置（名称 / 提示词 / 上下文窗口）">${CONV_SET_SVG}</button>
         <button class="c-del${armed ? ' armed' : ''}" data-del="${esc(c.id)}" title="${armed ? '再点一次确认删除' : '删除对话（需再点一次确认）'}">${armed ? '确认删除？' : '×'}</button>
       </div>`;
@@ -1770,7 +1879,13 @@
           const sc = (typeof h.score === 'number' && isFinite(h.score)) ? h.score.toFixed(2) : '';
           const loc = h.file ? `<div class="kb-hit-file">📄 ${esc(h.file)}${h.section ? ` · ${esc(h.section)}` : ''}${h.chunk !== undefined ? ` · 第 ${Number(h.chunk || 0) + 1} 段` : ''}</div>` : '';
           const matchTag = h.match ? `<span class="kb-hit-match">${esc(h.match)}</span>` : '';
-          return `<details class="kb-hit"><summary><span class="kb-hit-idx">${i + 1}</span><span class="kb-hit-src">${esc(h.source || '知识库')}</span>${sc ? `<span class="kb-hit-score">${sc}</span>` : ''}${matchTag}</summary>${loc}<div class="kb-hit-text">${esc(h.text || '')}</div></details>`;
+          const viewAttrs = [];
+          if (h.msg_id) viewAttrs.push(`data-kb-msg="${esc(h.msg_id)}"`);
+          if (h.kb_id) viewAttrs.push(`data-kb-id="${esc(h.kb_id)}"`);
+          if (h.file) viewAttrs.push(`data-kb-file="${esc(h.file)}"`);
+          if (h.chunk !== undefined) viewAttrs.push(`data-kb-chunk="${esc(h.chunk)}"`);
+          const viewBtn = viewAttrs.length ? `<button type="button" class="kb-view-btn" ${viewAttrs.join(' ')} title="查看命中内容前后的原文">查看原文</button>` : '';
+          return `<details class="kb-hit"><summary><span class="kb-hit-idx">${i + 1}</span><span class="kb-hit-src">${esc(h.source || '知识库')}</span>${sc ? `<span class="kb-hit-score">${sc}</span>` : ''}${matchTag}</summary>${loc}<div class="kb-hit-text">${esc(h.text || '')}</div><div class="kb-hit-foot">${viewBtn}</div></details>`;
         }).join('') + '</div>';
       }
       html += '</div>';
@@ -1946,6 +2061,7 @@
     if (m.content) actions += '<button class="act-btn" data-act="copy" type="button">复制</button>';
     if (m.content && !S.streaming) actions += '<button class="act-btn" data-act="continue" type="button" title="让模型接着这条回答继续往下写">继续生成</button>';
     if (m.content && !S.streaming) actions += '<button class="act-btn" data-act="summarize" type="button" title="用简洁要点总结这条回答">摘要本条</button>';
+    if (m.content && !S.streaming) actions += '<button class="act-btn" data-act="compact-here" type="button" title="把到这里为止的对话压缩成摘要，之后只带摘要和后面的新消息">压缩到此处</button>';
     if (!S.streaming) actions += '<button class="act-btn" data-act="regen" type="button" title="从这条回答重新生成">重新生成</button>';
     actions += '<button class="act-btn act-del" data-act="delsel" type="button" title="删除消息（可批量选择）">删除</button>';
 
@@ -2919,7 +3035,21 @@
     const text = inputEl.value.trim();
     const pending = (S.pendingFiles || []).slice();
     if (!text && !pending.length) return;
-    if (S.streaming) { toast('正在生成中，请稍候或先停止'); return; }
+    if (S.streaming) {
+      if (S.editingMsgId) { toast('正在生成中，请稍候再编辑消息'); return; }
+      if (S.settings.queue_enabled === false) { toast('正在生成中，请稍候或先停止'); return; }
+      S.queuedMsgs = Array.isArray(S.queuedMsgs) ? S.queuedMsgs : [];
+      S.queuedMsgs.push({ id: uid('q'), text: text, files: JSON.parse(JSON.stringify(pending)), queuedAt: Date.now(), convId: S.currentId || '' });
+      inputEl.value = '';
+      clearDraft(S.currentId);
+      S.pendingFiles = [];
+      renderPendingFiles();
+      autoResize();
+      updateSendBtn();
+      if (window.__LAC_RENDER_QUEUE) { try { window.__LAC_RENDER_QUEUE(); } catch (e) { /* ignore */ } }
+      toast('已加入发送队列，当前回答结束后自动发送（共 ' + S.queuedMsgs.length + ' 条）', 2400);
+      return;
+    }
     if (S.recording || S.transcribing) return;
 
     const model = currentModel();
@@ -2964,6 +3094,18 @@
     if (S.editingMsgId) {
       const editIdx = conv.messages.findIndex(m => m.id === S.editingMsgId);
       if (editIdx >= 0) {
+        // 回答分支：编辑消息重新生成前，把被替换掉的旧消息尾部保存成一个可恢复的分支快照
+        const cutMsgs = conv.messages.slice(editIdx);
+        if (cutMsgs.length) {
+          conv.branches = Array.isArray(conv.branches) ? conv.branches : [];
+          const firstText = String((cutMsgs[0] && cutMsgs[0].content) || '').replace(/\s+/g, ' ').slice(0, 30);
+          conv.branches.unshift({
+            id: uid('br'), at: Date.now(), editedMsgId: S.editingMsgId,
+            title: (firstText || '分支') + '（' + cutMsgs.length + ' 条）',
+            messages: JSON.parse(JSON.stringify(cutMsgs)),
+          });
+          conv.branches = conv.branches.slice(0, 10);
+        }
         conv.messages.splice(editIdx); // 保留被编辑消息之前的内容，之后的全部丢弃并重新生成
       }
       S.editingMsgId = null;
@@ -3073,8 +3215,11 @@
     // 外接 API 模型：不携带记忆模式/知识库配置，上下文只在本地保存和发送
     if (!apiMode) {
       payload.memory_mode = memoryMode();
-      payload.active_kb_ids = activeKbIds().slice();
+      // 会话级知识库选择：conv.kb_ids 为数组时覆盖全局选择（[] = 本会话不启用外部知识库）；未设置则跟随全局
+      payload.active_kb_ids = (Array.isArray(conv.kb_ids) ? conv.kb_ids.slice() : activeKbIds().slice());
     }
+    if (conv.copilot_id) payload.copilot_id = conv.copilot_id;
+    if (conv.project_id) payload.project_id = conv.project_id;
     const convPrompt = (conv.prompt || '').trim();
     if (convPrompt) payload.conv_prompt = convPrompt; // 对话提示词：后端自动加在每一条用户消息前面
     const caps = modelCaps(model);
@@ -3251,6 +3396,10 @@
     scheduleSave();
     renderSidebar();
     renderMessages(); // 跟随 S.stickBottom：在底部则滚到底并折叠思考框，用户上滚则保持阅读位置
+    if (window.__LAC_ON_STREAM_FINISH) { try { window.__LAC_ON_STREAM_FINISH(isError); } catch (e) { /* ignore */ } }
+    setTimeout(() => {
+      if (window.__LAC_DRAIN_QUEUE) { try { window.__LAC_DRAIN_QUEUE(); } catch (e) { /* ignore */ } }
+    }, 260);
   }
 
   /* Python 侧通过 evaluate_js 调用的全局回调 */
@@ -3356,6 +3505,18 @@
       if (ev.stopped) m.stopped = true;
       if (ev.stats) m.stats = ev.stats;
       if (!m.content && !m.error) m.error = ev.stopped ? '已停止生成' : '模型没有返回内容';
+      // Token 用量统计（仅统计模型实际返回了用量的轮次）
+      if (ev.stats) {
+        try {
+          api().usage_record({
+            model: m.model || currentModel(),
+            prompt_eval_count: ev.stats.prompt_eval_count || ev.stats.prompt_tokens || 0,
+            eval_count: ev.stats.eval_count || ev.stats.completion_tokens || 0,
+            cached_tokens: ev.stats.cached_tokens || ev.stats.prompt_tokens_details && ev.stats.prompt_tokens_details.cached_tokens || 0,
+          }).catch(() => {});
+        } catch (e) { /* ignore */ }
+      }
+      if (window.__LAC_AFTER_DONE) { try { window.__LAC_AFTER_DONE(m); } catch (e) { /* ignore */ } }
       finishStream(false);
     }
   };
@@ -4147,6 +4308,7 @@
     if (dd) dd.textContent = S.dataDir || '--';
     if (ggufShareLinks) ggufShareLinks.classList.toggle('hidden', !S.shareEdition);
     settingsModal.classList.remove('hidden');
+    if (window.__LAC_ON_OPEN_SETTINGS) { try { window.__LAC_ON_OPEN_SETTINGS(); } catch (e) { /* ignore */ } }
     refreshAsrInfo();
     ensureGgufPolling();
     // 同步进行中的下载状态
@@ -4273,7 +4435,11 @@
     let mic = setMic.value;
     mic = mic === '' ? null : Number(mic);
     const temp = Number($('#setTemp').value);
-    const next = Object.assign({}, S.settings, {
+    let extSet = {};
+    if (window.__LAC_COLLECT_SETTINGS) {
+      try { extSet = window.__LAC_COLLECT_SETTINGS() || {}; } catch (e) { extSet = {}; }
+    }
+    const next = Object.assign({}, S.settings, extSet, {
       ollama_url: ($('#setOllamaUrl').value || '').trim() || 'http://127.0.0.1:11434',
       chat_model: setChatModel.value || S.settings.chat_model,
       temperature: isNaN(temp) ? 0.7 : temp,
@@ -4325,6 +4491,7 @@
     S.settings = res.settings || next;
     S.modelAdvice = {};
     applyTheme();
+    if (window.__LAC_AFTER_SETTINGS_SAVED) { try { window.__LAC_AFTER_SETTINGS_SAVED(); } catch (e) { /* ignore */ } }
     if (!opts.keepOpen) {
       closeSettings();
       if (!opts.silent) toast('设置已保存');
@@ -5027,6 +5194,24 @@
     });
 
     convListEl.addEventListener('click', (e) => {
+      const arch = e.target.closest('[data-arch]');
+      if (arch) {
+        e.stopPropagation();
+        if (S.delArmedId) disarmDelete();
+        const id = arch.getAttribute('data-arch');
+        const c = S.conversations.find(x => x.id === id);
+        if (c) {
+          c.archived = !c.archived;
+          if (c.archived && S.currentId === id) {
+            // 当前对话被归档：仍保持当前界面，但侧栏隐藏它
+          }
+          scheduleSave();
+          renderSidebar();
+          if (window.__LAC_ON_ARCHIVE_CHANGED) { try { window.__LAC_ON_ARCHIVE_CHANGED(c); } catch (err) { /* ignore */ } }
+          toast(c.archived ? '已归档对话（可在侧栏「归档」里查看和恢复）' : '已取消归档', 2600);
+        }
+        return;
+      }
       const fav = e.target.closest('[data-fav]');
       if (fav) {
         e.stopPropagation();
@@ -5499,6 +5684,8 @@
         if (m.role === 'assistant') runContinueOrSummarize('continue', m.id);
       } else if (a === 'summarize') {
         if (m.role === 'assistant') runContinueOrSummarize('summarize', m.id);
+      } else if (a === 'compact-here') {
+        if (window.__LAC_COMPACT_HERE) { try { window.__LAC_COMPACT_HERE(m.id); } catch (e) { toast('打开压缩窗口失败：' + e); } }
       } else if (a === 'delsel') {
         enterMsgSelMode();
       } else if (a === 'pin') {
@@ -5708,4 +5895,56 @@
     if (window.pywebview && window.pywebview.api) boot();
     else window.addEventListener('pywebviewready', boot);
   }
+
+  // 供扩展界面脚本 ext.js 调用（2.6 新增功能：技能 / 项目 / 归档 / 话题 / 分支 / 队列 / 压缩 / 设置扩展）
+  window.__LAC = {
+    S: S,
+    api: function () { return api(); },
+    esc: esc,
+    uid: uid,
+    toast: toast,
+    copyText: copyText,
+    currentConv: currentConv,
+    currentModel: currentModel,
+    modelDisplayName: modelDisplayName,
+    modelKey: modelKey,
+    modelCaps: modelCaps,
+    isApiModel: isApiModel,
+    newConversation: newConversation,
+    renderSidebar: renderSidebar,
+    renderMessages: renderMessages,
+    scheduleSave: scheduleSave,
+    selectContextMsgs: selectContextMsgs,
+    buildContextRounds: buildContextRounds,
+    estimateTokens: estimateTokens,
+    applyTheme: applyTheme,
+    persistSettingsQuietly: persistSettingsQuietly,
+    refreshKbData: refreshKbData,
+    renderKbList: renderKbList,
+    ensureKbPolling: ensureKbPolling,
+    sendMessage: sendMessage,
+    renderPendingFiles: renderPendingFiles,
+    autoResize: autoResize,
+    updateSendBtn: updateSendBtn,
+    clearDraft: clearDraft,
+    restoreDraft: restoreDraft,
+    openConvSettings: openConvSettings,
+    closeConvSettings: closeConvSettings,
+    openSettings: openSettings,
+    closeSettings: closeSettings,
+    saveSettings: saveSettings,
+    convWindowOf: convWindowOf,
+    ctxLimitOf: ctxLimitOf,
+    storedWindowOf: storedWindowOf,
+    memoryMode: memoryMode,
+    loadContextLimit: loadContextLimit,
+    updateKbBtn: updateKbBtn,
+    closeConvFind: closeConvFind,
+    closeSidebarIfNarrow: closeSidebarIfNarrow,
+    cancelEditMessage: cancelEditMessage,
+    getInputEl: function () { return inputEl; },
+    getPendingFiles: function () { return S.pendingFiles || []; },
+    setPendingFiles: function (arr) { S.pendingFiles = Array.isArray(arr) ? arr : []; },
+    getActiveKbIds: function () { return activeKbIds(); },
+  };
 })();

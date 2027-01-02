@@ -6,6 +6,8 @@
 <title>LAC</title>
 <link rel="icon" type="image/png" href="icon.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="vendor/katex.min.css">
+<link rel="stylesheet" href="ext.css">
 </head>
 <body data-theme="light">
 <div id="app">
@@ -98,6 +100,17 @@
         </div>
       </div>
     </header>
+
+    <div class="conv-find-bar hidden" id="convFindBar">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="convFindInput" type="text" placeholder="在当前对话内搜索…（Enter 下一个，Shift+Enter 上一个）" autocomplete="off">
+      <span class="cf-count" id="convFindCount">0 / 0</span>
+      <button type="button" class="btn-ghost small" id="convFindPrev" title="上一个">↑</button>
+      <button type="button" class="btn-ghost small" id="convFindNext" title="下一个">↓</button>
+      <button type="button" class="icon-btn" id="convFindClose" title="关闭 (Esc)">×</button>
+    </div>
+
+    <div class="diag-banner hidden" id="diagBanner"></div>
 
     <div class="conv-find-bar hidden" id="convFindBar">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
@@ -353,6 +366,41 @@
         </div>
         <div class="api-note" id="modelCheckResult"></div>
         <div class="mmgr-list" id="modelMgrList"></div>
+      </section>
+
+      <section class="set-sec" id="inferPrivacySec">
+        <h3>推理与隐私 <span class="h3-sub">常驻时长 · 空闲释放 · 自动回退 · CPU 线程 · 第三方上传</span></h3>
+        <div class="field-row">
+          <label>模型常驻时长</label>
+          <select id="setKeepAlive">
+            <option value="5m">5 分钟（更省显存）</option>
+            <option value="15m">15 分钟（默认）</option>
+            <option value="30m">30 分钟</option>
+            <option value="1h">1 小时</option>
+            <option value="0">回答完立即卸载（最省显存）</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>空闲自动卸载（分钟）</label>
+          <input id="setIdleUnload" type="number" min="0" max="720" step="5" placeholder="0 = 关闭（保留语音/向量模型）">
+        </div>
+        <div class="field-row">
+          <label>纯 CPU 线程数</label>
+          <input id="setCpuThreads" type="number" min="0" max="128" step="1" placeholder="0 = 自动">
+        </div>
+        <label class="switch-row">
+          <span>显存不足报错时自动切换纯 CPU 推理重试一次</span>
+          <input type="checkbox" id="setAutoCpuFallback">
+        </label>
+        <label class="switch-row">
+          <span>禁止上传对话内容到第三方 API（隐藏所有云端模型）</span>
+          <input type="checkbox" id="setBlockThirdApi">
+        </label>
+        <label class="switch-row">
+          <span>每次用第三方 API 发送前先弹窗确认</span>
+          <input type="checkbox" id="setWarnThirdApi">
+        </label>
+        <div class="api-note">API Key 使用 Windows DPAPI 加密后保存到本机 settings.json（不再明文落盘）；空闲自动卸载会保留常驻的语音模型和向量模型。「开机预加载」可在模型管理列表里给常用模型打勾。</div>
       </section>
 
       <section class="set-sec" id="inferPrivacySec">
@@ -705,5 +753,9 @@
 
 <div class="toast hidden" id="toast"></div>
 <script src="app.js"></script>
+<script src="vendor/katex.min.js"></script>
+<script src="vendor/highlight.min.js"></script>
+<script src="vendor/mermaid.min.js"></script>
+<script src="ext.js"></script>
 </body>
 </html>

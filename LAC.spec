@@ -17,7 +17,7 @@ for package in ('sounddevice', 'webview', 'pypdf', 'soundfile', 'rapidocr_onnxru
         hiddenimports += tmp_ret[2]
     except Exception:
         continue
-hiddenimports += ['fitz', 'pymupdf', 'cv2', 'shapely', 'pyclipper']
+hiddenimports += ['fitz', 'pymupdf', 'cv2', 'shapely', 'pyclipper', 'lac_ext']
 
 a = Analysis(
     [str(ROOT / 'app.py')],
