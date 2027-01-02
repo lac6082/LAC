@@ -8,5 +8,9 @@ sounddevice==0.5.6
 soundfile==0.14.0
 pypdf==7.4.1
 psutil==7.2.2
+imageio-ffmpeg==0.8.2
 
 # Build only: pyinstaller==6.22.3
+# Optional OCR dependencies for the full build:
+#   rapidocr-onnxruntime onnxruntime opencv-python-headless pymupdf shapely pyclipper
+# Lite build does not need OCR dependencies (PDF still works via pypdf / PyMuPDF if installed).
